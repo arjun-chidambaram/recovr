@@ -40,22 +40,20 @@ export interface CoordinatorDbClient {
   insertNotifications(rows: NotificationPayload[]): Promise<void>;
   insertAuditLog(row: AuditLogPayload): Promise<void>;
   insertAgentLog(row: AgentLogPayload): Promise<void>;
+  insertAgentLogs?(rows: AgentLogPayload[]): Promise<void>;
 }
 
-export async function notifyPotentialMatches(
-  db: CoordinatorDbClient,
-  params: {
-    lostOwnerId: string;
-    foundOwnerId: string;
-    matchId: string;
-    score: number;
-    lostTitle: string;
-    foundTitle: string;
-    isDemo: boolean;
-  }
-): Promise<void> {
+export function buildPotentialMatchNotifications(params: {
+  lostOwnerId: string;
+  foundOwnerId: string;
+  matchId: string;
+  score: number;
+  lostTitle: string;
+  foundTitle: string;
+  isDemo: boolean;
+}): NotificationPayload[] {
   const rounded = Math.round(params.score);
-  await db.insertNotifications([
+  return [
     {
       user_id: params.lostOwnerId,
       type: 'potential_match',
@@ -72,7 +70,22 @@ export async function notifyPotentialMatches(
       related_match_id: params.matchId,
       is_demo: params.isDemo,
     },
-  ]);
+  ];
+}
+
+export async function notifyPotentialMatches(
+  db: CoordinatorDbClient,
+  params: {
+    lostOwnerId: string;
+    foundOwnerId: string;
+    matchId: string;
+    score: number;
+    lostTitle: string;
+    foundTitle: string;
+    isDemo: boolean;
+  }
+): Promise<void> {
+  await db.insertNotifications(buildPotentialMatchNotifications(params));
 }
 
 export async function recordVerificationProgress(

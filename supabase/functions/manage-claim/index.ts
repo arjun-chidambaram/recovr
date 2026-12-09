@@ -14,6 +14,7 @@ import {
 import {
   createServiceClient,
   getCorsHeaders,
+  isValidUuid,
   jsonResponse,
   makeCoordinatorDb,
   requireAuthenticatedUser,
@@ -155,11 +156,17 @@ Deno.serve(async (req: Request) => {
     const actor = { id: user.id, isAdmin: user.isAdmin };
 
     if (body.action === 'dismiss_match') {
+      if (!isValidUuid(body.matchId)) {
+        return jsonResponse({ error: 'Valid UUID matchId is required.' }, 400, req);
+      }
       const res = await dismissMatchAction(repo, db, actor, body.matchId);
       return jsonResponse(res.body, res.status, req);
     }
 
     if (body.action === 'start_claim') {
+      if (!isValidUuid(body.matchId)) {
+        return jsonResponse({ error: 'Valid UUID matchId is required.' }, 400, req);
+      }
       const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? '';
       const res = await startClaimAction(
         repo,
@@ -178,11 +185,17 @@ Deno.serve(async (req: Request) => {
     }
 
     if (body.action === 'submit_verification') {
+      if (!isValidUuid(body.claimId)) {
+        return jsonResponse({ error: 'Valid UUID claimId is required.' }, 400, req);
+      }
       const res = await submitVerificationAction(repo, db, actor, body.claimId, body.answers);
       return jsonResponse(res.body, res.status, req);
     }
 
     if (body.action === 'admin_review') {
+      if (!isValidUuid(body.claimId)) {
+        return jsonResponse({ error: 'Valid UUID claimId is required.' }, 400, req);
+      }
       const res = await adminReviewAction(
         repo,
         db,
@@ -195,6 +208,9 @@ Deno.serve(async (req: Request) => {
     }
 
     if (body.action === 'update_recovery') {
+      if (!isValidUuid(body.claimId)) {
+        return jsonResponse({ error: 'Valid UUID claimId is required.' }, 400, req);
+      }
       const res = await updateRecoveryAction(
         repo,
         db,

@@ -14,6 +14,7 @@ import {
   createServiceClient,
   detectImageMimeType,
   getCorsHeaders,
+  isValidUuid,
   jsonResponse,
   makeCoordinatorDb,
   requireAuthenticatedUser,
@@ -83,8 +84,8 @@ Deno.serve(async (req: Request) => {
     if (body.reportType !== 'lost' && body.reportType !== 'found') {
       return jsonResponse({ error: 'reportType must be "lost" or "found".' }, 400, req);
     }
-    if (!body.itemId || typeof body.itemId !== 'string') {
-      return jsonResponse({ error: 'itemId is required.' }, 400, req);
+    if (!isValidUuid(body.itemId)) {
+      return jsonResponse({ error: 'Valid UUID itemId is required.' }, 400, req);
     }
 
     const service = createServiceClient();
@@ -305,6 +306,95 @@ Deno.serve(async (req: Request) => {
           if (saveErr) {
             throw new Error(`Failed to persist Vision result on ${target}: ${saveErr.message}`);
           }
+        },
+        async upsertMatchesBatch(candidates) {
+          if (candidates.length === 0) return [];
+          const lostIds = Array.from(new Set(candidates.map((c) => c.lost_item_id)));
+          const foundIds = Array.from(new Set(candidates.map((c) => c.found_item_id)));
+
+          const { data: existingRows } = await service
+            .from('matches')
+            .select('id, lost_item_id, found_item_id')
+            .in('lost_item_id', lostIds)
+            .in('found_item_id', foundIds);
+
+          const existingByPair = new Map<string, string>();
+          for (const row of existingRows ?? []) {
+            existingByPair.set(`${row.lost_item_id}:${row.found_item_id}`, String(row.id));
+          }
+
+          const toInsert: Array<{ idx: number; payload: Record<string, unknown> }> = [];
+          const results: Array<{ id: string; created: boolean }> = new Array(candidates.length);
+          const updatePromises: Promise<unknown>[] = [];
+
+          for (let i = 0; i < candidates.length; i++) {
+            const candidate = candidates[i];
+            const pairKey = `${candidate.lost_item_id}:${candidate.found_item_id}`;
+            const existingId = existingByPair.get(pairKey);
+            const campusId =
+              candidate.campus_id ?? (itemRow.campus_id as string | null) ?? 'main-campus';
+            if (existingId) {
+              results[i] = { id: existingId, created: false };
+              updatePromises.push(
+                service
+                  .from('matches')
+                  .update({
+                    score: candidate.score,
+                    confidence_label: candidate.confidence_label,
+                    breakdown: candidate.breakdown,
+                    campus_id: campusId,
+                    case_trace_id: candidate.case_trace_id ?? null,
+                    clarification: candidate.clarification ?? null,
+                  })
+                  .eq('id', existingId)
+              );
+            } else {
+              toInsert.push({
+                idx: i,
+                payload: {
+                  lost_item_id: candidate.lost_item_id,
+                  found_item_id: candidate.found_item_id,
+                  campus_id: campusId,
+                  case_trace_id: candidate.case_trace_id ?? null,
+                  clarification: candidate.clarification ?? null,
+                  score: candidate.score,
+                  confidence_label: candidate.confidence_label,
+                  breakdown: candidate.breakdown,
+                  is_demo: Boolean(itemRow.is_demo),
+                },
+              });
+            }
+          }
+
+          if (updatePromises.length > 0) {
+            await Promise.all(updatePromises);
+          }
+
+          if (toInsert.length > 0) {
+            const { data: insertedRows, error: insertErr } = await service
+              .from('matches')
+              .insert(toInsert.map((entry) => entry.payload))
+              .select('id, lost_item_id, found_item_id');
+
+            if (insertErr || !insertedRows) {
+              throw new Error(`Failed to batch-save matches: ${insertErr?.message}`);
+            }
+
+            const insertedByPair = new Map<string, string>();
+            for (const row of insertedRows) {
+              insertedByPair.set(`${row.lost_item_id}:${row.found_item_id}`, String(row.id));
+            }
+            for (const entry of toInsert) {
+              const pairKey = `${entry.payload.lost_item_id}:${entry.payload.found_item_id}`;
+              const createdId = insertedByPair.get(pairKey);
+              if (!createdId) {
+                throw new Error('Batch-inserted match ID missing from Supabase response.');
+              }
+              results[entry.idx] = { id: createdId, created: true };
+            }
+          }
+
+          return results;
         },
         async upsertMatch(candidate) {
           const { data: existing } = await service

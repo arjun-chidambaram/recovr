@@ -15,6 +15,7 @@ import type {
   NotificationPayload,
 } from '../../supabase/functions/_shared/agents/recoveryCoordinator';
 import { orchestrateReportPipeline } from '../../supabase/functions/_shared/orchestrator';
+import { isValidUuid } from '../../supabase/functions/_shared/validation';
 import { GeminiRateLimitError } from '../../supabase/functions/_shared/agents/visionDetective';
 
 function createMemoryDb() {
@@ -631,5 +632,127 @@ describe('claimHandlers lifecycle, admin review, retry, and authorization', () =
 
     const endToEndLogs = agentLogs.filter((l) => l.case_trace_id === result.traceId);
     expect(endToEndLogs.length).toBeGreaterThanOrEqual(7);
+  });
+
+  it('batches multi-match writes, notifications, and agent logs safely and rejects unauthorized claim checks', async () => {
+    const notifications: NotificationPayload[] = [];
+    const insertNotifications = vi.fn(async (rows: NotificationPayload[]) => {
+      notifications.push(...rows);
+    });
+    const insertAgentLog = vi.fn(async () => {});
+    const insertAgentLogs = vi.fn(async () => {});
+    const upsertMatchSingle = vi.fn(async () => ({ id: 'unused', created: false }));
+    const upsertMatchesBatch = vi.fn(async (candidates: Array<{ found_item_id: string }>) =>
+      candidates.map((c, idx) => ({ id: `batch-match-${idx}-${c.found_item_id}`, created: true }))
+    );
+
+    const baseCounterpart = (idx: number) => ({
+      id: `found-${idx}`,
+      user_id: `finder-${idx}`,
+      campus_id: 'main-campus',
+      title: 'Blue Bottle',
+      description: 'Blue insulated water bottle at Library',
+      category: 'bottles',
+      location: 'Science Library',
+      event_at: new Date().toISOString(),
+      ai_analysis: {
+        category: 'bottles',
+        colour: 'blue',
+        shape: 'cylindrical',
+        brand: 'Hydro Flask',
+        distinguishing_features: ['dented rim'],
+        confidence: 0.9,
+      },
+      is_demo: false,
+    });
+
+    const out = await orchestrateReportPipeline(
+      {
+        reportType: 'lost',
+        item: {
+          id: 'lost-batch-1',
+          user_id: 'student-a',
+          campus_id: 'main-campus',
+          title: 'Blue Hydro Flask',
+          description: 'Blue insulated water bottle left at Library',
+          category: 'bottles',
+          location: 'Science Library',
+          event_at: new Date().toISOString(),
+          ai_analysis: null,
+          is_demo: false,
+        },
+        imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 5, 5, 5]),
+        mimeType: 'image/png',
+        userId: 'student-a',
+      },
+      {
+        geminiApiKey: 'test-key',
+        db: {
+          insertNotifications,
+          async insertAuditLog() {},
+          insertAgentLog,
+          insertAgentLogs,
+        },
+        cache: {
+          async getBySha256() {
+            return {
+              model_name: 'gemini-3.5-flash-lite',
+              analysis: {
+                category: 'bottles',
+                colour: 'blue',
+                shape: 'cylindrical',
+                brand: 'Hydro Flask',
+                distinguishing_features: ['dented rim'],
+                confidence: 0.92,
+                needs_clearer_photo: false,
+              },
+            };
+          },
+          async save() {},
+        },
+        async fetchCounterparts() {
+          return [baseCounterpart(1), baseCounterpart(2), baseCounterpart(3)];
+        },
+        async saveVisionResult() {},
+        upsertMatch: upsertMatchSingle,
+        upsertMatchesBatch,
+        async markItemMatched() {},
+      }
+    );
+
+    expect(out.matches).toHaveLength(3);
+    expect(upsertMatchesBatch).toHaveBeenCalledTimes(1);
+    expect(upsertMatchSingle).not.toHaveBeenCalled();
+    // All 6 notifications (3 matches x 2 users) sent in ONE batched DB call
+    expect(insertNotifications).toHaveBeenCalledTimes(1);
+    expect(notifications).toHaveLength(6);
+    // All post-match agent logs flushed in ONE batch instead of individual inserts
+    expect(insertAgentLogs).toHaveBeenCalledTimes(1);
+
+    // UUID validation & unauthorized claimant/starter checks
+    expect(isValidUuid('00000000-0000-4000-8000-000000000111')).toBe(true);
+    expect(isValidUuid('not-a-uuid')).toBe(false);
+    expect(isValidUuid('')).toBe(false);
+
+    const { repo } = createFakeRepo();
+    const { db } = createMemoryDb();
+    const unauthStart = await startClaimAction(repo, db, { id: 'user-b', isAdmin: false }, 'match-1');
+    expect(unauthStart.status).toBe(403);
+
+    const reusedStart = await startClaimAction(repo, db, { id: 'user-a', isAdmin: false }, 'match-1');
+    expect(reusedStart.status).toBe(201);
+    const idempotentStart = await startClaimAction(repo, db, { id: 'user-a', isAdmin: false }, 'match-1');
+    expect(idempotentStart.status).toBe(200);
+    expect(idempotentStart.body.reused).toBe(true);
+
+    const claimId = (reusedStart.body.claim as ClaimRow).id;
+    const strangerSubmit = await submitVerificationAction(
+      repo,
+      db,
+      { id: 'stranger-x', isAdmin: false },
+      claimId,
+      ['a', 'b', 'c']
+    );
+    expect(strangerSubmit.status).toBe(403);
   });
 });

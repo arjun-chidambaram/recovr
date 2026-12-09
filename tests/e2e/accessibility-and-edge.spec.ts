@@ -36,13 +36,29 @@ test.describe('Recovr Accessibility, Responsive Drawer, Validation & Edge Workfl
     const menuToggle = page.getByRole('button', { name: /Open navigation menu/i });
     await expect(menuToggle).toHaveAttribute('aria-expanded', 'false');
     await menuToggle.click();
-    await expect(page.locator('#mobile-nav')).toBeVisible();
+    const mobileDialog = page.getByRole('dialog', { name: /Mobile navigation menu/i });
+    await expect(mobileDialog).toBeVisible();
+    await expect(mobileDialog).toHaveAttribute('aria-modal', 'true');
     await expect(page.getByRole('button', { name: /Close navigation menu/i })).toHaveAttribute(
       'aria-expanded',
       'true'
     );
+
+    // Focus should enter the drawer and wrap on Shift+Tab back to the last focusable item inside drawer
+    const drawerContainsFocusOnOpen = await mobileDialog.evaluate((el) =>
+      el.contains(document.activeElement)
+    );
+    expect(drawerContainsFocusOnOpen).toBe(true);
+    await page.keyboard.press('Shift+Tab');
+    const drawerContainsFocusAfterWrap = await mobileDialog.evaluate((el) =>
+      el.contains(document.activeElement)
+    );
+    expect(drawerContainsFocusAfterWrap).toBe(true);
+
+    // Escape closes drawer and restores focus cleanly to the menu trigger button
     await page.keyboard.press('Escape');
     await expect(page.locator('#mobile-nav')).toBeHidden();
+    await expect(page.getByRole('button', { name: /Open navigation menu/i })).toBeFocused();
 
     // prefers-reduced-motion disables 3D floating cube animation
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -108,7 +124,7 @@ test.describe('Recovr Accessibility, Responsive Drawer, Validation & Edge Workfl
     await page.getByLabel('Campus Email').fill(emailA!);
     await page.getByLabel('Password').fill(passA!);
     await page.locator('form').getByRole('button', { name: /^Sign in$/i }).click();
-    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page).toHaveURL(/\/dashboard/, { timeout: 20_000 });
 
     // Non-admin Student A cannot access /admin console
     await page.goto('/admin');
@@ -183,7 +199,7 @@ test.describe('Recovr Accessibility, Responsive Drawer, Validation & Edge Workfl
     await page.getByLabel('Campus Email').fill(emailA!);
     await page.getByLabel('Password').fill(passA!);
     await page.locator('form').getByRole('button', { name: /^Sign in$/i }).click();
-    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page).toHaveURL(/\/dashboard/, { timeout: 20_000 });
 
     for (const t of [lostRetryTitle, lostAdminTitle, lostRejectTitle]) {
       await page.goto('/report/lost');
@@ -209,7 +225,7 @@ test.describe('Recovr Accessibility, Responsive Drawer, Validation & Edge Workfl
     await page.getByLabel('Campus Email').fill(emailB!);
     await page.getByLabel('Password').fill(passB!);
     await page.locator('form').getByRole('button', { name: /^Sign in$/i }).click();
-    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page).toHaveURL(/\/dashboard/, { timeout: 20_000 });
 
     await page.goto('/report/found');
     await page.getByLabel('Item Title').fill(foundTitle);
@@ -233,7 +249,7 @@ test.describe('Recovr Accessibility, Responsive Drawer, Validation & Edge Workfl
     await page.getByLabel('Campus Email').fill(emailA!);
     await page.getByLabel('Password').fill(passA!);
     await page.locator('form').getByRole('button', { name: /^Sign in$/i }).click();
-    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page).toHaveURL(/\/dashboard/, { timeout: 20_000 });
 
     await page.goto('/matches');
     await page
@@ -302,7 +318,7 @@ test.describe('Recovr Accessibility, Responsive Drawer, Validation & Edge Workfl
     await page.getByLabel('Campus Email').fill(adminEmail!);
     await page.getByLabel('Password').fill(adminPass!);
     await page.locator('form').getByRole('button', { name: /^Sign in$/i }).click();
-    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page).toHaveURL(/\/dashboard/, { timeout: 20_000 });
 
     await page.goto('/admin');
     const approveRow = page

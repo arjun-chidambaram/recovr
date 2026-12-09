@@ -177,7 +177,7 @@ export function MatchDetailPage() {
   const renderVisionTraits = (analysis: VisionAnalysis | null | undefined, label: string) => {
     if (!analysis) {
       return (
-        <p className="text-xs text-slate-500">
+        <p className="text-xs text-slate-600">
           {label}: Vision Detective attributes pending.
         </p>
       );

@@ -6,6 +6,7 @@ import type {
   NotificationPayload,
 } from './agents/recoveryCoordinator.ts';
 import { getCorsHeaders } from './cors.ts';
+export { isValidUuid } from './validation.ts';
 
 export { getCorsHeaders };
 
@@ -112,6 +113,11 @@ export function makeCoordinatorDb(service: SupabaseClient): CoordinatorDbClient 
     async insertAgentLog(row: AgentLogPayload) {
       const { error } = await service.from('agent_logs').insert(row);
       if (error) throw new Error(`Failed to insert agent log: ${error.message}`);
+    },
+    async insertAgentLogs(rows: AgentLogPayload[]) {
+      if (rows.length === 0) return;
+      const { error } = await service.from('agent_logs').insert(rows);
+      if (error) throw new Error(`Failed to insert agent logs: ${error.message}`);
     },
   };
 }

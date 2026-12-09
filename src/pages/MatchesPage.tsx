@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Loader2, Lock, Sparkles } from 'lucide-react';
+import { ArrowRight, ChevronLeft, ChevronRight, Loader2, Lock, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { fetchMatchesList } from '../lib/queries';
+import { MATCHES_PAGE_SIZE, fetchMatchesPage } from '../lib/queries';
 import { CAMPUSES, getCampusLabel, type MatchRecord } from '../types/database';
 
 export function MatchesPage() {
   const { user } = useAuth();
   const [matches, setMatches] = useState<MatchRecord[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [confidenceFilter, setConfidenceFilter] = useState<'all' | 'high' | 'medium'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'claimed' | 'resolved'>('all');
   const [campusFilter, setCampusFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'score'>('newest');
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,8 +27,18 @@ export function MatchesPage() {
       setLoading(true);
       setError(null);
       try {
-        const rows = await fetchMatchesList();
-        if (active) setMatches(rows);
+        const res = await fetchMatchesPage({
+          confidence: confidenceFilter,
+          status: statusFilter,
+          campusId: campusFilter,
+          sortBy,
+          page,
+          pageSize: MATCHES_PAGE_SIZE,
+        });
+        if (active) {
+          setMatches(res.matches);
+          setTotalCount(res.totalCount);
+        }
       } catch (e) {
         if (active) setError(e instanceof Error ? e.message : 'Unable to load matches.');
       } finally {
@@ -36,7 +49,7 @@ export function MatchesPage() {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user, confidenceFilter, statusFilter, campusFilter, sortBy, page]);
 
   if (!user) {
     return (
@@ -50,12 +63,11 @@ export function MatchesPage() {
     );
   }
 
-  const filteredMatches = matches.filter((m) => {
-    if (confidenceFilter !== 'all' && m.confidence_label !== confidenceFilter) return false;
-    if (statusFilter !== 'all' && m.status !== statusFilter) return false;
-    if (campusFilter !== 'all' && (m.campus_id ?? 'main-campus') !== campusFilter) return false;
-    return true;
-  });
+  const totalPages = Math.max(1, Math.ceil(totalCount / MATCHES_PAGE_SIZE));
+  const rangeStart = totalCount === 0 ? 0 : (page - 1) * MATCHES_PAGE_SIZE + 1;
+  const rangeEnd = Math.min(totalCount, page * MATCHES_PAGE_SIZE);
+  const hasActiveFilter =
+    confidenceFilter !== 'all' || statusFilter !== 'all' || campusFilter !== 'all';
 
   return (
     <div className="space-y-6">
@@ -68,8 +80,8 @@ export function MatchesPage() {
         </p>
       </div>
 
-      {!loading && !error && matches.length > 0 && (
-        <div className="recovr-card grid gap-3 p-4 sm:grid-cols-3">
+      {!error && (
+        <div className="recovr-card grid gap-3 p-4 sm:grid-cols-4">
           <div>
             <label htmlFor="match-confidence-filter" className="block text-xs font-semibold text-slate-700">
               Confidence band
@@ -77,7 +89,10 @@ export function MatchesPage() {
             <select
               id="match-confidence-filter"
               value={confidenceFilter}
-              onChange={(e) => setConfidenceFilter(e.target.value as 'all' | 'high' | 'medium')}
+              onChange={(e) => {
+                setConfidenceFilter(e.target.value as 'all' | 'high' | 'medium');
+                setPage(1);
+              }}
               className="mt-1 w-full rounded-xl border border-[#DDD2FA] bg-white px-3 py-2 text-sm text-slate-900"
             >
               <option value="all">All scores (50+)</option>
@@ -92,9 +107,10 @@ export function MatchesPage() {
             <select
               id="match-status-filter"
               value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter(e.target.value as 'all' | 'pending' | 'claimed' | 'resolved')
-              }
+              onChange={(e) => {
+                setStatusFilter(e.target.value as 'all' | 'pending' | 'claimed' | 'resolved');
+                setPage(1);
+              }}
               className="mt-1 w-full rounded-xl border border-[#DDD2FA] bg-white px-3 py-2 text-sm text-slate-900"
             >
               <option value="all">All statuses</option>
@@ -110,7 +126,10 @@ export function MatchesPage() {
             <select
               id="match-campus-filter"
               value={campusFilter}
-              onChange={(e) => setCampusFilter(e.target.value)}
+              onChange={(e) => {
+                setCampusFilter(e.target.value);
+                setPage(1);
+              }}
               className="mt-1 w-full rounded-xl border border-[#DDD2FA] bg-white px-3 py-2 text-sm text-slate-900"
             >
               <option value="all">All campuses</option>
@@ -119,6 +138,23 @@ export function MatchesPage() {
                   {c.label}
                 </option>
               ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="match-sort-by" className="block text-xs font-semibold text-slate-700">
+              Sort order
+            </label>
+            <select
+              id="match-sort-by"
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as 'newest' | 'score');
+                setPage(1);
+              }}
+              className="mt-1 w-full rounded-xl border border-[#DDD2FA] bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              <option value="newest">Newest matches first</option>
+              <option value="score">Highest score first</option>
             </select>
           </div>
         </div>
@@ -137,22 +173,30 @@ export function MatchesPage() {
         </div>
       )}
 
-      {!loading && !error && filteredMatches.length === 0 && (
+      {!loading && !error && matches.length === 0 && (
         <div className="recovr-card p-10 text-center">
           <Sparkles className="mx-auto h-8 w-8 text-[#7C4DFF]" aria-hidden="true" />
           <h2 className="mt-3 font-display text-lg font-bold text-slate-900">
-            {matches.length === 0 ? 'No matches yet' : 'No matches match these filters'}
+            {hasActiveFilter ? 'No matches match these filters' : 'No matches yet'}
           </h2>
           <p className="mt-1 text-sm text-slate-600">
-            {matches.length === 0
-              ? 'Submit a lost or found report with a clear photo to trigger Vision & Matching Detectives.'
-              : 'Reset one of the filters above to inspect other matches.'}
+            {hasActiveFilter
+              ? 'Reset one of the filters above to inspect other matches.'
+              : 'Submit a lost or found report with a clear photo to trigger Vision & Matching Detectives.'}
           </p>
         </div>
       )}
 
+      {!loading && !error && matches.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+          <span aria-live="polite">
+            Showing {rangeStart}–{rangeEnd} of {totalCount} matching results
+          </span>
+        </div>
+      )}
+
       <div className="grid gap-4">
-        {filteredMatches.map((m) => (
+        {matches.map((m) => (
           <div
             key={m.id}
             className="recovr-card flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6"
@@ -206,6 +250,32 @@ export function MatchesPage() {
           </div>
         ))}
       </div>
+
+      {totalPages > 1 && (
+        <nav aria-label="Matches pagination" className="flex items-center justify-between gap-3 pt-2">
+          <button
+            type="button"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="recovr-btn-secondary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold disabled:opacity-50"
+          >
+            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            Previous matches
+          </button>
+          <span className="text-xs font-semibold text-slate-700">
+            Page {page} of {totalPages}
+          </span>
+          <button
+            type="button"
+            disabled={page >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            className="recovr-btn-secondary inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold disabled:opacity-50"
+          >
+            Next matches
+            <ChevronRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </nav>
+      )}
     </div>
   );
 }

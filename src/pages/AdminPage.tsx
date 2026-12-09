@@ -11,6 +11,7 @@ export function AdminPage() {
   const [claims, setClaims] = useState<ClaimRecord[]>([]);
   const [matches, setMatches] = useState<MatchRecord[]>([]);
   const [audits, setAudits] = useState<AdminAuditRow[]>([]);
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -57,7 +58,8 @@ export function AdminPage() {
 
   const handleDecision = async (claimId: string, decision: 'approved' | 'rejected') => {
     try {
-      await adminReviewClaim(claimId, decision);
+      const note = reviewNotes[claimId]?.trim();
+      await adminReviewClaim(claimId, decision, note || undefined);
       await loadAdminData();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Review action failed.');
@@ -124,9 +126,22 @@ export function AdminPage() {
                         Score: {c.last_score ?? 0}/3 • Attempts: {c.attempt_count}
                       </span>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {c.status === 'admin_review' && (
                         <>
+                          <label htmlFor={`admin-note-${c.id}`} className="sr-only">
+                            Review note for claim {c.id.slice(0, 8)}
+                          </label>
+                          <input
+                            id={`admin-note-${c.id}`}
+                            type="text"
+                            value={reviewNotes[c.id] ?? ''}
+                            onChange={(e) =>
+                              setReviewNotes((prev) => ({ ...prev, [c.id]: e.target.value }))
+                            }
+                            placeholder="Optional decision note..."
+                            className="rounded-xl border border-[#DDD2FA] bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                          />
                           <button
                             type="button"
                             onClick={() => handleDecision(c.id, 'approved')}

@@ -246,8 +246,8 @@ describe('Vision Detective', () => {
 
   it('generates L2-normalized 768-d image embeddings via gemini-embedding-2', async () => {
     const rawVec = Array.from({ length: 768 }, (_, i) => (i === 0 ? 3 : i === 1 ? 4 : 0));
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ embedding: { values: rawVec } }), { status: 200 })
+    const fetchMock = vi.fn().mockImplementation(
+      async () => new Response(JSON.stringify({ embedding: { values: rawVec } }), { status: 200 })
     );
 
     const emb = await generateImageEmbedding(
@@ -262,6 +262,18 @@ describe('Vision Detective', () => {
     expect(emb!.vector[1]).toBeCloseTo(0.8, 5);
     const [reqUrl] = fetchMock.mock.calls[0];
     expect(String(reqUrl)).toContain('/models/gemini-embedding-2:embedContent');
+
+    // WebP images fall back to visualSummaryText without sending unsupported inlineData binary
+    const webpEmb = await generateImageEmbedding(
+      { imageBytes: TINY_JPEG, mimeType: 'image/webp', visualSummaryText: 'black leather backpack' },
+      { apiKey: 'test-key', fetchFn: fetchMock as unknown as typeof fetch }
+    );
+    expect(webpEmb).not.toBeNull();
+    const webpBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body ?? '{}')) as {
+      content?: { parts?: Array<Record<string, unknown>> };
+    };
+    expect(webpBody.content?.parts).toHaveLength(1);
+    expect(webpBody.content?.parts?.[0]).toEqual({ text: 'black leather backpack' });
   });
 
   it('opens circuit breaker after consecutive model failures and bypasses directly to fallback', async () => {

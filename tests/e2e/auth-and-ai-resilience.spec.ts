@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import path from 'node:path';
 
@@ -524,7 +525,13 @@ test.describe('Email Verification & Gemini 503 Resilience Flows', () => {
         return;
       }
       if (url.includes('/rest/v1/matches')) {
-        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([sampleMatch]) });
+        const isHighFilter = url.includes('confidence_label=eq.high');
+        await route.fulfill({
+          status: 200,
+          headers: { 'content-range': isHighFilter ? '*/0' : '0-0/1' },
+          contentType: 'application/json',
+          body: JSON.stringify(isHighFilter ? [] : [sampleMatch]),
+        });
         return;
       }
       if (url.includes('/rest/v1/agent_logs')) {
@@ -572,5 +579,102 @@ test.describe('Email Verification & Gemini 503 Resilience Flows', () => {
     await expect(page.getByText(/Visual Embedding \(gemini-embedding-2, 87% cosine\)/i)).toBeVisible();
     await expect(page.getByText(/Matching Detective Clarification/i)).toBeVisible();
     await expect(page.getByText(/Multi-Agent Case Trace Timeline/i)).toBeVisible();
+
+    const detailAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(
+      detailAxe.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious')
+    ).toEqual([]);
+  });
+
+  test('Claim verification stepper passes WCAG 2.2 AA axe scan across active verification stages', async ({
+    page,
+  }) => {
+    const fakeJwtHeader = Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url');
+    const fakeJwtPayload = Buffer.from(
+      JSON.stringify({
+        sub: '00000000-0000-0000-0000-000000000111',
+        email: 'studenta@campus.edu',
+        role: 'authenticated',
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      })
+    ).toString('base64url');
+    const fakeJwt = `${fakeJwtHeader}.${fakeJwtPayload}.mock-sig`;
+
+    await page.addInitScript((token: string) => {
+      const storageKey = Object.keys(localStorage).find((k) => k.endsWith('-auth-token')) || 'sb-qbntzfyiceyzuxjseowx-auth-token';
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          access_token: token,
+          refresh_token: 'mock-refresh',
+          expires_in: 3600,
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+          token_type: 'bearer',
+          user: {
+            id: '00000000-0000-0000-0000-000000000111',
+            email: 'studenta@campus.edu',
+            user_metadata: { full_name: 'Student A' },
+          },
+        })
+      );
+    }, fakeJwt);
+
+    await page.route('**/auth/v1/user**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: '00000000-0000-0000-0000-000000000111',
+          email: 'studenta@campus.edu',
+          user_metadata: { full_name: 'Student A' },
+        }),
+      });
+    });
+
+    await page.route('**/rest/v1/**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/rest/v1/claims')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            id: 'claim-ui-1',
+            match_id: 'match-ui-1',
+            lost_item_id: 'lost-ui-1',
+            found_item_id: 'found-ui-1',
+            claimant_id: '00000000-0000-0000-0000-000000000111',
+            finder_id: '00000000-0000-0000-0000-000000000222',
+            status: 'pending_verification',
+            attempt_count: 0,
+            last_score: null,
+            approved_at: null,
+            is_demo: false,
+            created_at: new Date().toISOString(),
+            questions: [
+              { index: 0, category: 'sticker_or_mark', question: 'What sticker is on the back?' },
+              { index: 1, category: 'case_or_accessory', question: 'What colour is the strap?' },
+              { index: 2, category: 'damage_or_wear', question: 'Where is a noticeable scratch?' },
+            ],
+          }),
+        });
+        return;
+      }
+      if (url.includes('/rest/v1/recovery_records')) {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: 'null' });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    });
+
+    await page.goto('/claims/claim-ui-1');
+    await expect(page.getByText(/What sticker is on the back\?/i)).toBeVisible({ timeout: 15_000 });
+    const claimAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    expect(
+      claimAxe.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious')
+    ).toEqual([]);
   });
 });

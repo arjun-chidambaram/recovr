@@ -11,6 +11,20 @@ import type {
 } from '../types/database';
 
 export const EXPLORE_PAGE_SIZE = 12;
+export const MATCHES_PAGE_SIZE = 20;
+const UNREAD_CACHE_TTL_MS = 30_000;
+
+let unreadCache: { userId: string; count: number; expiresAt: number } | null = null;
+export const NOTIFICATIONS_UPDATED_EVENT = 'recovr:notifications-updated';
+
+export function invalidateUnreadNotificationCache(userId?: string): void {
+  if (!userId || unreadCache?.userId === userId) {
+    unreadCache = null;
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(NOTIFICATIONS_UPDATED_EVENT));
+  }
+}
 
 export interface AdminAuditRow {
   id: string;
@@ -75,21 +89,58 @@ export async function fetchPublicCatalogPage(params: {
   };
 }
 
-export async function fetchMatchesList(): Promise<MatchRecord[]> {
-  const { data, error } = await supabase
+export async function fetchMatchesPage(params: {
+  confidence?: 'all' | 'high' | 'medium';
+  status?: 'all' | 'pending' | 'claimed' | 'resolved';
+  campusId?: string;
+  sortBy?: 'newest' | 'score';
+  page?: number;
+  pageSize?: number;
+} = {}): Promise<{ matches: MatchRecord[]; totalCount: number }> {
+  const pageSize = params.pageSize ?? MATCHES_PAGE_SIZE;
+  const page = Math.max(1, params.page ?? 1);
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  let query = supabase
     .from('matches')
     .select(
       `
       *,
       lost_item:lost_items(*),
       found_item:found_items(*)
-    `
+    `,
+      { count: 'exact' }
     )
-    .neq('status', 'dismissed')
-    .order('score', { ascending: false });
+    .neq('status', 'dismissed');
+
+  if (params.confidence && params.confidence !== 'all') {
+    query = query.eq('confidence_label', params.confidence);
+  }
+  if (params.status && params.status !== 'all') {
+    query = query.eq('status', params.status);
+  }
+  if (params.campusId && params.campusId !== 'all') {
+    query = query.eq('campus_id', params.campusId);
+  }
+
+  const ordered =
+    params.sortBy === 'score'
+      ? query.order('score', { ascending: false }).order('created_at', { ascending: false })
+      : query.order('created_at', { ascending: false }).order('score', { ascending: false });
+
+  const { data, count, error } = await ordered.range(from, to);
 
   if (error) throw new Error(error.message);
-  return (data ?? []) as MatchRecord[];
+  return {
+    matches: (data ?? []) as MatchRecord[],
+    totalCount: count ?? 0,
+  };
+}
+
+export async function fetchMatchesList(): Promise<MatchRecord[]> {
+  const res = await fetchMatchesPage({ page: 1, pageSize: 50 });
+  return res.matches;
 }
 
 export async function fetchMatchDetail(matchId: string): Promise<MatchRecord> {
@@ -219,15 +270,36 @@ export async function fetchDashboardData(userId: string, isDemo: boolean): Promi
 
 export async function markNotificationRead(notifId: string): Promise<void> {
   await supabase.from('notifications').update({ is_read: true }).eq('id', notifId);
+  invalidateUnreadNotificationCache();
 }
 
-export async function fetchUnreadNotificationCount(userId: string): Promise<number> {
+export async function fetchUnreadNotificationCount(
+  userId: string,
+  forceRefresh = false
+): Promise<number> {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    unreadCache &&
+    unreadCache.userId === userId &&
+    unreadCache.expiresAt > now
+  ) {
+    return unreadCache.count;
+  }
+
   const { count } = await supabase
     .from('notifications')
     .select('id', { count: 'exact', head: true })
     .eq('user_id', userId)
     .eq('is_read', false);
-  return count ?? 0;
+
+  const safeCount = count ?? 0;
+  unreadCache = {
+    userId,
+    count: safeCount,
+    expiresAt: now + UNREAD_CACHE_TTL_MS,
+  };
+  return safeCount;
 }
 
 export async function fetchCaseTraceLogs(caseTraceId: string): Promise<AgentLogRow[]> {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell,
@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { fetchUnreadNotificationCount } from '../lib/queries';
+import { NOTIFICATIONS_UPDATED_EVENT, fetchUnreadNotificationCount } from '../lib/queries';
 import { isSupabaseConfigured } from '../lib/supabase';
 
 export function BrandLogo() {
@@ -51,34 +51,67 @@ export function TopNav() {
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const mobileToggleRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setMobileOpen(false);
   }, [location.pathname]);
 
   useEffect(() => {
-    let active = true;
     if (!user || !isSupabaseConfigured) {
       setUnreadCount(0);
       return;
     }
-    fetchUnreadNotificationCount(user.id)
-      .then((count) => {
-        if (active) setUnreadCount(count);
-      })
-      .catch(() => {
-        if (active) setUnreadCount(0);
-      });
+    let active = true;
+    const syncCount = (force = false) => {
+      fetchUnreadNotificationCount(user.id, force)
+        .then((count) => {
+          if (active) setUnreadCount(count);
+        })
+        .catch(() => {
+          if (active) setUnreadCount(0);
+        });
+    };
+
+    syncCount(false);
+    const onUpdated = () => syncCount(true);
+    window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, onUpdated);
     return () => {
       active = false;
+      window.removeEventListener(NOTIFICATIONS_UPDATED_EVENT, onUpdated);
     };
   }, [user, location.pathname]);
 
   useEffect(() => {
     if (!mobileOpen) return;
+    const drawer = drawerRef.current;
+    const focusables = drawer
+      ? Array.from(
+          drawer.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        )
+      : [];
+    focusables[0]?.focus();
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         setMobileOpen(false);
+        mobileToggleRef.current?.focus();
+        return;
+      }
+      if (e.key === 'Tab' && focusables.length > 0) {
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -169,6 +202,7 @@ export function TopNav() {
           )}
 
           <button
+            ref={mobileToggleRef}
             type="button"
             aria-expanded={mobileOpen}
             aria-controls="mobile-nav"
@@ -188,6 +222,10 @@ export function TopNav() {
       {mobileOpen && (
         <div
           id="mobile-nav"
+          ref={drawerRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mobile navigation menu"
           className="border-t border-[#ECE6FB] bg-white px-4 pb-4 pt-3 md:hidden"
         >
           <nav aria-label="Mobile navigation" className="flex flex-col space-y-1">

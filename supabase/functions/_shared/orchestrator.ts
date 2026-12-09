@@ -1,7 +1,9 @@
 import { runMatchingDetective } from './agents/matchingDetective.ts';
 import {
-  notifyPotentialMatches,
+  buildPotentialMatchNotifications,
+  type AgentLogPayload,
   type CoordinatorDbClient,
+  type NotificationPayload,
 } from './agents/recoveryCoordinator.ts';
 import {
   GeminiTransientError,
@@ -37,6 +39,9 @@ export interface OrchestratorReportDeps {
     vision: VisionDetectiveOutput
   ) => Promise<void>;
   upsertMatch: (candidate: MatchCandidateResult) => Promise<{ id: string; created: boolean }>;
+  upsertMatchesBatch?: (
+    candidates: MatchCandidateResult[]
+  ) => Promise<Array<{ id: string; created: boolean }>>;
   markItemMatched: (
     reportType: 'lost' | 'found',
     itemId: string,
@@ -198,15 +203,25 @@ export async function orchestrateReportPipeline(
   const rawCandidates = runMatchingDetective(input.reportType, enrichedSource, counterparts);
   const candidates = rawCandidates.slice(0, 15).map((c) => ({ ...c, case_trace_id: traceId }));
 
-  const savedMatches: Array<MatchCandidateResult & { id: string; created: boolean }> = [];
   const counterpartMap = new Map(counterparts.map((c) => [c.id, c]));
+  const persistedMeta =
+    candidates.length === 0
+      ? []
+      : deps.upsertMatchesBatch
+      ? await deps.upsertMatchesBatch(candidates)
+      : await Promise.all(candidates.map((c) => deps.upsertMatch(c)));
 
-  for (const candidate of candidates) {
-    const saved = await deps.upsertMatch(candidate);
+  const savedMatches: Array<MatchCandidateResult & { id: string; created: boolean }> = [];
+  const pendingNotifications: NotificationPayload[] = [];
+  const postMatchLogs: AgentLogPayload[] = [];
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const candidate = candidates[idx];
+    const saved = persistedMeta[idx];
     savedMatches.push({ ...candidate, ...saved });
 
     if (candidate.clarification) {
-      await deps.db.insertAgentLog({
+      postMatchLogs.push({
         agent_name: 'matching_detective',
         action: 'clarify_borderline_match',
         status: 'succeeded',
@@ -235,17 +250,23 @@ export async function orchestrateReportPipeline(
         const lostTitle = input.reportType === 'lost' ? input.item.title : counterpart.title;
         const foundTitle = input.reportType === 'found' ? input.item.title : counterpart.title;
 
-        await notifyPotentialMatches(deps.db, {
-          lostOwnerId,
-          foundOwnerId,
-          matchId: saved.id,
-          score: candidate.score,
-          lostTitle,
-          foundTitle,
-          isDemo: input.item.is_demo,
-        });
+        pendingNotifications.push(
+          ...buildPotentialMatchNotifications({
+            lostOwnerId,
+            foundOwnerId,
+            matchId: saved.id,
+            score: candidate.score,
+            lostTitle,
+            foundTitle,
+            isDemo: input.item.is_demo,
+          })
+        );
       }
     }
+  }
+
+  if (pendingNotifications.length > 0) {
+    await deps.db.insertNotifications(pendingNotifications);
   }
 
   if (savedMatches.length > 0) {
@@ -255,52 +276,61 @@ export async function orchestrateReportPipeline(
     await deps.markItemMatched(input.reportType, input.item.id, counterpartIds);
   }
 
-  await deps.db.insertAgentLog({
-    agent_name: 'matching_detective',
-    action: 'score_counterparts',
-    status: 'succeeded',
-    case_trace_id: traceId,
-    user_id: input.userId,
-    related_entity_type: `${input.reportType}_item`,
-    related_entity_id: input.item.id,
-    duration_ms: Date.now() - tMatch,
-    metadata: {
-      trace_id: traceId,
-      evaluated_count: counterparts.length,
-      matches_found: savedMatches.length,
-      used_ai_visuals: Boolean(vision),
-      used_visual_embedding: Boolean(enrichedSource.image_embedding?.length),
-    },
-    is_demo: input.item.is_demo,
-  });
   steps.push(
     `Matching Detective evaluated ${counterparts.length} candidates${vision ? '' : ' (metadata-only while AI pending)'}, found ${savedMatches.length} matches (>=50)`
   );
 
-  await deps.db.insertAgentLog({
-    agent_name: 'recovery_coordinator',
-    action: 'notify_matches',
-    status: savedMatches.length > 0 ? 'succeeded' : 'skipped',
-    case_trace_id: traceId,
-    user_id: input.userId,
-    related_entity_type: `${input.reportType}_item`,
-    related_entity_id: input.item.id,
-    metadata: { trace_id: traceId, notifications_sent: savedMatches.filter((m) => m.created).length * 2 },
-    is_demo: input.item.is_demo,
-  });
+  postMatchLogs.push(
+    {
+      agent_name: 'matching_detective',
+      action: 'score_counterparts',
+      status: 'succeeded',
+      case_trace_id: traceId,
+      user_id: input.userId,
+      related_entity_type: `${input.reportType}_item`,
+      related_entity_id: input.item.id,
+      duration_ms: Date.now() - tMatch,
+      metadata: {
+        trace_id: traceId,
+        evaluated_count: counterparts.length,
+        matches_found: savedMatches.length,
+        used_ai_visuals: Boolean(vision),
+        used_visual_embedding: Boolean(enrichedSource.image_embedding?.length),
+      },
+      is_demo: input.item.is_demo,
+    },
+    {
+      agent_name: 'recovery_coordinator',
+      action: 'notify_matches',
+      status: savedMatches.length > 0 ? 'succeeded' : 'skipped',
+      case_trace_id: traceId,
+      user_id: input.userId,
+      related_entity_type: `${input.reportType}_item`,
+      related_entity_id: input.item.id,
+      metadata: { trace_id: traceId, notifications_sent: pendingNotifications.length },
+      is_demo: input.item.is_demo,
+    },
+    {
+      agent_name: 'orchestrator',
+      action: `process_${input.reportType}_report`,
+      status: 'succeeded',
+      case_trace_id: traceId,
+      user_id: input.userId,
+      related_entity_type: `${input.reportType}_item`,
+      related_entity_id: input.item.id,
+      duration_ms: Date.now() - startAll,
+      metadata: { trace_id: traceId, ai_pending: aiPending, steps },
+      is_demo: input.item.is_demo,
+    }
+  );
 
-  await deps.db.insertAgentLog({
-    agent_name: 'orchestrator',
-    action: `process_${input.reportType}_report`,
-    status: 'succeeded',
-    case_trace_id: traceId,
-    user_id: input.userId,
-    related_entity_type: `${input.reportType}_item`,
-    related_entity_id: input.item.id,
-    duration_ms: Date.now() - startAll,
-    metadata: { trace_id: traceId, ai_pending: aiPending, steps },
-    is_demo: input.item.is_demo,
-  });
+  if (deps.db.insertAgentLogs) {
+    await deps.db.insertAgentLogs(postMatchLogs);
+  } else {
+    for (const logRow of postMatchLogs) {
+      await deps.db.insertAgentLog(logRow);
+    }
+  }
 
   return {
     traceId,
