@@ -196,7 +196,7 @@ export async function orchestrateReportPipeline(
     enrichedSource.image_embedding ?? null
   );
   const rawCandidates = runMatchingDetective(input.reportType, enrichedSource, counterparts);
-  const candidates = rawCandidates.map((c) => ({ ...c, case_trace_id: traceId }));
+  const candidates = rawCandidates.slice(0, 15).map((c) => ({ ...c, case_trace_id: traceId }));
 
   const savedMatches: Array<MatchCandidateResult & { id: string; created: boolean }> = [];
   const counterpartMap = new Map(counterparts.map((c) => [c.id, c]));

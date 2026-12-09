@@ -243,7 +243,7 @@ test.describe('Recovr Accessibility, Responsive Drawer, Validation & Edge Workfl
       .first()
       .click();
     await page.getByRole('button', { name: /Claim this item/i }).click();
-    await expect(page).toHaveURL(/\/claims\//);
+    await expect(page).toHaveURL(/\/claims\//, { timeout: 25_000 });
 
     // Wrong 0/3 attempt
     await page.locator('#verify-q-0').fill('Wrong Sticker');
@@ -280,7 +280,7 @@ test.describe('Recovr Accessibility, Responsive Drawer, Validation & Edge Workfl
         .first()
         .click();
       await page.getByRole('button', { name: /Claim this item/i }).click();
-      await expect(page).toHaveURL(/\/claims\//);
+      await expect(page).toHaveURL(/\/claims\//, { timeout: 25_000 });
       adminApproveClaimIds.push(page.url().split('/').pop()!.slice(0, 8));
 
       await page.locator('#verify-q-0').fill('Apollo sticker');

@@ -168,7 +168,10 @@ Deno.serve(async (req: Request) => {
         body.matchId,
         geminiApiKey
           ? (clues, itemCategory) =>
-              phraseVerificationQuestionsWithAI(clues, itemCategory, { apiKey: geminiApiKey })
+              phraseVerificationQuestionsWithAI(clues, itemCategory, {
+                apiKey: geminiApiKey,
+                timeoutMs: 3500,
+              })
           : undefined
       );
       return jsonResponse(res.body, res.status, req);

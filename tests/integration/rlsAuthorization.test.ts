@@ -71,6 +71,7 @@ describe('RLS Authorization Test', () => {
 
       // Clean up test row as Student A
       await clientA.from('lost_items').delete().eq('id', lostItem!.id);
-    }
+    },
+    15_000
   );
 });

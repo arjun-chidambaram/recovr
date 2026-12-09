@@ -119,7 +119,7 @@ test.describe('Recovr UI & End-to-End Flow', () => {
     await expect(page.getByRole('heading', { name: /Match Analysis/i })).toBeVisible();
 
     await page.getByRole('button', { name: /Claim this item/i }).click();
-    await expect(page).toHaveURL(/\/claims\//);
+    await expect(page).toHaveURL(/\/claims\//, { timeout: 25_000 });
 
     // One question per screen
     await page.locator('#verify-q-0').fill('NASA Apollo rocket sticker');

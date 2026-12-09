@@ -70,6 +70,8 @@ Versioned additive migrations live in `supabase/migrations/`:
    - Adds `campus_id`, `image_embedding extensions.vector(768)` (protected against owner mutation by `protect_item_system_columns()`), and `embedding_model` on `lost_items`, `found_items`, and `image_analysis_cache`, plus HNSW cosine indexes and GIN trigram indexes.
    - Adds `case_trace_id`, `campus_id`, and `clarification jsonb` on `matches` and `case_trace_id` on `claims` and `agent_logs`.
    - Defines `public.find_candidate_counterparts(...)` (`SECURITY DEFINER`, revoked from `public`/`anon`/`authenticated`, executable only by `service_role`) for scalable campus-scoped hybrid candidate retrieval.
+8. `0008_fix_service_role_trigger.sql`:
+   - Switches `protect_item_system_columns()` to `SECURITY INVOKER` so PostgREST caller roles (`authenticated`/`anon` vs `service_role`, including modern `sb_secret_` keys) are enforced accurately without ever allowing students to mutate system-managed columns.
 
 ---
 
@@ -112,7 +114,7 @@ Provide these in `.env.local` for local dev/testing (never commit `.env.local` o
    ```sh
    supabase secrets set GEMINI_API_KEY=your-gemini-api-key
    ```
-4. **Apply SQL migrations**: Run `supabase/migrations/0001` through `0007` in order.
+4. **Apply SQL migrations**: Run `supabase/migrations/0001` through `0008` in order.
 5. **Configure Supabase Authentication (Dashboard)**:
    - Under **Authentication → URL Configuration**: set **Site URL** to `https://recovr-iota.vercel.app` and add `https://recovr-iota.vercel.app/**` + `http://localhost:5173/**` to **Redirect URLs** so email verification (`/auth/callback`) and password recovery links route cleanly.
    - Under **Authentication → Emails / SMTP**: configure a custom SMTP provider (built-in `noreply@mail.app.supabase.io` is rate-limited to ~2 emails/hr).

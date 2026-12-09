@@ -292,7 +292,7 @@ Deno.serve(async (req: Request) => {
         },
         async saveVisionResult(reportType, itemId, vision) {
           const target = reportType === 'lost' ? 'lost_items' : 'found_items';
-          await service
+          const { error: saveErr } = await service
             .from(target)
             .update({
               image_sha256: vision.imageSha256,
@@ -302,6 +302,9 @@ Deno.serve(async (req: Request) => {
               embedding_model: vision.embeddingModel ?? null,
             })
             .eq('id', itemId);
+          if (saveErr) {
+            throw new Error(`Failed to persist Vision result on ${target}: ${saveErr.message}`);
+          }
         },
         async upsertMatch(candidate) {
           const { data: existing } = await service
@@ -350,9 +353,23 @@ Deno.serve(async (req: Request) => {
         async markItemMatched(reportType, itemId, counterpartIds) {
           const srcTable = reportType === 'lost' ? 'lost_items' : 'found_items';
           const dstTable = reportType === 'lost' ? 'found_items' : 'lost_items';
-          await service.from(srcTable).update({ status: 'matched' }).eq('id', itemId).eq('status', 'open');
+          const { error: srcErr } = await service
+            .from(srcTable)
+            .update({ status: 'matched' })
+            .eq('id', itemId)
+            .eq('status', 'open');
+          if (srcErr) {
+            throw new Error(`Failed to mark ${srcTable} matched: ${srcErr.message}`);
+          }
           if (counterpartIds.length > 0) {
-            await service.from(dstTable).update({ status: 'matched' }).in('id', counterpartIds).eq('status', 'open');
+            const { error: dstErr } = await service
+              .from(dstTable)
+              .update({ status: 'matched' })
+              .in('id', counterpartIds)
+              .eq('status', 'open');
+            if (dstErr) {
+              throw new Error(`Failed to mark ${dstTable} matched: ${dstErr.message}`);
+            }
           }
         },
       }
