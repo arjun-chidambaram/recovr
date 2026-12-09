@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -34,6 +34,16 @@ const DEFAULT_CLUES: ClueDraft[] = [
 export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
   const { user } = useAuth();
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const hasNavigatedStepRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasNavigatedStepRef.current) {
+      hasNavigatedStepRef.current = true;
+      return;
+    }
+    stepHeadingRef.current?.focus();
+  }, [step]);
 
   // Step 1
   const [title, setTitle] = useState('');
@@ -546,6 +556,13 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
 
         {step === 1 && (
           <div className="space-y-5">
+            <h2
+              ref={stepHeadingRef}
+              tabIndex={-1}
+              className="font-display text-lg font-bold text-slate-900 focus:outline-none"
+            >
+              Step 1: Item details &amp; photograph
+            </h2>
             <div>
               <label htmlFor="item-title" className="block text-sm font-semibold text-slate-800">
                 Item Title
@@ -636,6 +653,13 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
 
         {step === 2 && (
           <div className="space-y-5">
+            <h2
+              ref={stepHeadingRef}
+              tabIndex={-1}
+              className="font-display text-lg font-bold text-slate-900 focus:outline-none"
+            >
+              Step 2: Campus location &amp; time
+            </h2>
             <div>
               <label htmlFor="item-location" className="block text-sm font-semibold text-slate-800">
                 Campus Location
@@ -675,6 +699,13 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
 
         {step === 3 && (
           <div className="space-y-4">
+            <h2
+              ref={stepHeadingRef}
+              tabIndex={-1}
+              className="font-display text-lg font-bold text-slate-900 focus:outline-none"
+            >
+              Step 3: Private ownership verification clues
+            </h2>
             <div className="rounded-2xl border border-[#ECE6FB] bg-[#F8F5FF] p-4 text-xs text-slate-700">
               <strong className="text-[#4C1D95]">Privacy Guarantee:</strong> These 3 clues are
               stored in an isolated table (<code className="font-mono">item_private_details</code>).

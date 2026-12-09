@@ -11,8 +11,8 @@ import {
   type MatchRow,
 } from '../_shared/claimHandlers.ts';
 import {
-  corsHeaders,
   createServiceClient,
+  getCorsHeaders,
   jsonResponse,
   makeCoordinatorDb,
   requireAuthenticatedUser,
@@ -122,11 +122,11 @@ function makeClaimRepo(service: ReturnType<typeof createServiceClient>): ClaimRe
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response('ok', { headers: getCorsHeaders(req) });
   }
 
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method not allowed' }, 405);
+    return jsonResponse({ error: 'Method not allowed' }, 405, req);
   }
 
   try {
@@ -155,17 +155,17 @@ Deno.serve(async (req: Request) => {
 
     if (body.action === 'dismiss_match') {
       const res = await dismissMatchAction(repo, db, actor, body.matchId);
-      return jsonResponse(res.body, res.status);
+      return jsonResponse(res.body, res.status, req);
     }
 
     if (body.action === 'start_claim') {
       const res = await startClaimAction(repo, db, actor, body.matchId);
-      return jsonResponse(res.body, res.status);
+      return jsonResponse(res.body, res.status, req);
     }
 
     if (body.action === 'submit_verification') {
       const res = await submitVerificationAction(repo, db, actor, body.claimId, body.answers);
-      return jsonResponse(res.body, res.status);
+      return jsonResponse(res.body, res.status, req);
     }
 
     if (body.action === 'admin_review') {
@@ -177,7 +177,7 @@ Deno.serve(async (req: Request) => {
         body.decision,
         body.note
       );
-      return jsonResponse(res.body, res.status);
+      return jsonResponse(res.body, res.status, req);
     }
 
     if (body.action === 'update_recovery') {
@@ -190,15 +190,15 @@ Deno.serve(async (req: Request) => {
         body.handoffLocation,
         body.handoffNotes
       );
-      return jsonResponse(res.body, res.status);
+      return jsonResponse(res.body, res.status, req);
     }
 
-    return jsonResponse({ error: 'Unsupported action.' }, 400);
+    return jsonResponse({ error: 'Unsupported action.' }, 400, req);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unexpected server error';
     if (msg.startsWith('UNAUTHORIZED:')) {
-      return jsonResponse({ error: msg }, 401);
+      return jsonResponse({ error: msg }, 401, req);
     }
-    return jsonResponse({ error: msg }, 500);
+    return jsonResponse({ error: msg }, 500, req);
   }
 });

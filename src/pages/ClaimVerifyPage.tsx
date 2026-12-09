@@ -11,7 +11,7 @@ import {
 } from '../components/claims/VerificationStepper';
 import { useAuth } from '../context/AuthContext';
 import { submitVerification, updateRecoveryStatus } from '../lib/api';
-import { supabase } from '../lib/supabase';
+import { fetchClaimContactDetails, fetchClaimWorkspace } from '../lib/queries';
 import type { ClaimRecord, RecoveryRecord } from '../types/database';
 import type { AnswerCheckResult } from '../../supabase/functions/_shared/types';
 
@@ -43,36 +43,23 @@ export function ClaimVerifyPage() {
     setLoading(true);
     setError(null);
     try {
-      const [{ data: claimRow, error: claimErr }, { data: recRow }, { data: attemptsData }] =
-        await Promise.all([
-          supabase.from('claims').select('*').eq('id', id).single(),
-          supabase.from('recovery_records').select('*').eq('claim_id', id).maybeSingle(),
-          supabase
-            .from('verification_attempts')
-            .select('id, attempt_number, correct_count, outcome, results, created_at')
-            .eq('claim_id', id)
-            .order('attempt_number', { ascending: false }),
-        ]);
-      if (claimErr || !claimRow) throw new Error(claimErr?.message || 'Claim not found.');
-      const typedClaim = claimRow as ClaimRecord;
-      setClaim(typedClaim);
-      setAttemptHistory((attemptsData ?? []) as AttemptHistoryRow[]);
-      if (recRow) {
-        const typedRec = recRow as RecoveryRecord;
-        setRecovery(typedRec);
-        if (typedRec.handoff_location) setHandoffLocation(typedRec.handoff_location);
-        if (typedRec.handoff_notes) setHandoffNotes(typedRec.handoff_notes);
+      const workspace = await fetchClaimWorkspace(id);
+      setClaim(workspace.claim);
+      setAttemptHistory(workspace.attempts);
+      if (workspace.recovery) {
+        setRecovery(workspace.recovery);
+        if (workspace.recovery.handoff_location) {
+          setHandoffLocation(workspace.recovery.handoff_location);
+        }
+        if (workspace.recovery.handoff_notes) {
+          setHandoffNotes(workspace.recovery.handoff_notes);
+        }
       }
 
-      if (typedClaim.status === 'approved' || typedClaim.status === 'returned') {
+      if (workspace.claim.status === 'approved' || workspace.claim.status === 'returned') {
         setStage('result');
-        const { data: contactRows } = await supabase.rpc('get_claim_contact_details', {
-          p_claim_id: typedClaim.id,
-        });
-        if (Array.isArray(contactRows) && contactRows[0]) {
-          setContact(contactRows[0] as ContactDetails);
-        }
-      } else if (typedClaim.status === 'admin_review') {
+        setContact(workspace.contact);
+      } else if (workspace.claim.status === 'admin_review') {
         setStage('result');
       }
     } catch (e) {
@@ -96,12 +83,8 @@ export function ClaimVerifyPage() {
       setLatestCheck(res.verification);
       setStage('result');
       if (res.claim.status === 'approved') {
-        const { data: contactRows } = await supabase.rpc('get_claim_contact_details', {
-          p_claim_id: res.claim.id,
-        });
-        if (Array.isArray(contactRows) && contactRows[0]) {
-          setContact(contactRows[0] as ContactDetails);
-        }
+        const contactDetails = await fetchClaimContactDetails(res.claim.id);
+        if (contactDetails) setContact(contactDetails);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Verification failed.');

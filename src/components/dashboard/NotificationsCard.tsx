@@ -20,6 +20,9 @@ export function NotificationsCard({
           {notifications.filter((n) => !n.is_read).length} unread
         </span>
       </div>
+      <p className="mt-1 text-[11px] text-slate-600">
+        In-app alerts persisted in Supabase (read/unread state; external push/email delivery is not configured).
+      </p>
 
       {notifications.length === 0 ? (
         <p className="mt-4 text-sm text-slate-600">

@@ -331,4 +331,49 @@ test.describe('Email Verification & Gemini 503 Resilience Flows', () => {
     });
     await expect(page.getByText(/exceeds the 5 MB/i)).toBeVisible();
   });
+
+  test('Explore server-side pagination counter, category filter, and search work cleanly', async ({
+    page,
+  }) => {
+    await page.goto('/explore');
+    await page.getByRole('button', { name: /DEMO DATA/i }).click();
+    await expect(page.getByText(/Showing 1–\d+ of \d+ matching found reports/i)).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.locator('#explore-category').selectOption('electronics');
+    await expect(page.getByText(/DEMO DATA: Silver AirPods Pro Case/i)).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.locator('#explore-search').fill('nonexistent-xyz-999');
+    await expect(page.getByRole('button', { name: /Clear filters/i })).toBeVisible({
+      timeout: 10_000,
+    });
+    await page.getByRole('button', { name: /Clear filters/i }).click();
+    await expect(page.getByText(/Showing 1–\d+ of \d+ matching found reports/i)).toBeVisible({
+      timeout: 15_000,
+    });
+  });
+
+  test('ReportWizard automatically moves focus to Step 2 heading after advancing from Step 1', async ({
+    page,
+  }) => {
+    const emailA = process.env.E2E_STUDENT_A_EMAIL;
+    const passA = process.env.E2E_STUDENT_A_PASSWORD;
+    test.skip(!emailA || !passA, 'E2E_STUDENT_A credentials required for step-focus check.');
+
+    await page.goto('/auth');
+    await page.locator('#auth-email').fill(emailA!);
+    await page.locator('#auth-password').fill(passA!);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).last().click();
+    await page.waitForURL(/\/dashboard/, { timeout: 20_000 });
+
+    await page.goto('/report/lost');
+    await page.locator('#item-title').fill('Focus Check Item');
+    await page.locator('#item-description').fill('Focus accessibility check');
+    await page.locator('#item-photo').setInputFiles(SAMPLE_LOST_IMG);
+    await expect(page.getByText(/Compressed to/i)).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: /Next/i }).click();
+
+    await expect(page.getByRole('heading', { name: /Step 2: Campus location/i })).toBeFocused();
+  });
 });

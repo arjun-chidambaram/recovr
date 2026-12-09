@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { dismissMatch, getSignedPhotoUrls, startClaim } from '../lib/api';
-import { supabase } from '../lib/supabase';
+import { fetchMatchDetail } from '../lib/queries';
 import type { MatchRecord } from '../types/database';
 
 function ScoreRing({ score }: { score: number }) {
@@ -72,20 +72,7 @@ export function MatchDetailPage() {
       setLoading(true);
       setError(null);
       try {
-        const { data, error: fetchErr } = await supabase
-          .from('matches')
-          .select(
-            `
-            *,
-            lost_item:lost_items(*),
-            found_item:found_items(*)
-          `
-          )
-          .eq('id', id)
-          .single();
-
-        if (fetchErr || !data) throw new Error(fetchErr?.message || 'Match not found.');
-        const row = data as MatchRecord;
+        const row = await fetchMatchDetail(id);
         if (!active) return;
         setMatch(row);
 

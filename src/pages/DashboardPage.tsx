@@ -7,7 +7,7 @@ import { NotificationsCard } from '../components/dashboard/NotificationsCard';
 import { RecoveryDonut } from '../components/dashboard/RecoveryDonut';
 import { useAuth } from '../context/AuthContext';
 import { processReport } from '../lib/api';
-import { supabase } from '../lib/supabase';
+import { fetchDashboardData, markNotificationRead } from '../lib/queries';
 import type { ClaimRecord, NotificationRecord, PublicItem } from '../types/database';
 
 export function DashboardPage() {
@@ -50,60 +50,10 @@ export function DashboardPage() {
       return;
     }
     setLoading(true);
-    const [
-      { data: lostRows },
-      { data: foundRows },
-      { data: matchRows },
-      { data: claimRows },
-      { data: notifRows },
-      { data: logRows },
-    ] = await Promise.all([
-      supabase
-        .from('lost_items')
-        .select('*')
-        .eq('user_id', user.id)
-        .eq('is_demo', isDemo)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('found_items')
-        .select('*')
-        .eq('user_id', user.id)
-        .eq('is_demo', isDemo)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('matches')
-        .select('id, status')
-        .eq('is_demo', isDemo)
-        .neq('status', 'dismissed'),
-      supabase
-        .from('claims')
-        .select('*')
-        .eq('is_demo', isDemo)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('notifications')
-        .select('*')
-        .eq('user_id', user.id)
-        .eq('is_demo', isDemo)
-        .order('created_at', { ascending: false })
-        .limit(10),
-      supabase
-        .from('agent_logs')
-        .select('id, agent_name, action, status, duration_ms, error_message, is_demo, created_at')
-        .eq('user_id', user.id)
-        .eq('is_demo', isDemo)
-        .order('created_at', { ascending: false })
-        .limit(12),
-    ]);
+    const data = await fetchDashboardData(user.id, isDemo);
 
-    const typedLost = ((lostRows ?? []) as PublicItem[]).map((r) => ({
-      ...r,
-      kind: 'lost' as const,
-    }));
-    const typedFound = ((foundRows ?? []) as PublicItem[]).map((r) => ({
-      ...r,
-      kind: 'found' as const,
-    }));
+    const typedLost = data.lostItems;
+    const typedFound = data.foundItems;
     const allItems = [...typedLost, ...typedFound];
 
     const counts = { open: 0, matched: 0, claiming: 0, returned: 0 };
@@ -121,8 +71,8 @@ export function DashboardPage() {
         .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
         .slice(0, 6)
     );
-    setMatchCount(matchRows?.length ?? 0);
-    const typedClaims = (claimRows ?? []) as ClaimRecord[];
+    setMatchCount(data.matchCount);
+    const typedClaims = data.claims;
     setClaims(typedClaims);
     setPendingClaimsCount(
       typedClaims.filter(
@@ -133,8 +83,8 @@ export function DashboardPage() {
       ).length
     );
     setStatusCounts(counts);
-    setNotifications((notifRows ?? []) as NotificationRecord[]);
-    setAgentLogs((logRows ?? []) as AgentLogRow[]);
+    setNotifications(data.notifications);
+    setAgentLogs(data.agentLogs);
     setLoading(false);
   }, [user, isDemo]);
 
@@ -143,7 +93,7 @@ export function DashboardPage() {
   }, [load]);
 
   const markRead = async (notifId: string) => {
-    await supabase.from('notifications').update({ is_read: true }).eq('id', notifId);
+    await markNotificationRead(notifId);
     setNotifications((prev) => prev.map((n) => (n.id === notifId ? { ...n, is_read: true } : n)));
   };
 

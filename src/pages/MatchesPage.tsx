@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Loader2, Lock, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { supabase } from '../lib/supabase';
+import { fetchMatchesList } from '../lib/queries';
 import type { MatchRecord } from '../types/database';
 
 export function MatchesPage() {
@@ -21,20 +21,8 @@ export function MatchesPage() {
       setLoading(true);
       setError(null);
       try {
-        const { data, error: err } = await supabase
-          .from('matches')
-          .select(
-            `
-            *,
-            lost_item:lost_items(*),
-            found_item:found_items(*)
-          `
-          )
-          .neq('status', 'dismissed')
-          .order('score', { ascending: false });
-
-        if (err) throw err;
-        if (active) setMatches((data ?? []) as MatchRecord[]);
+        const rows = await fetchMatchesList();
+        if (active) setMatches(rows);
       } catch (e) {
         if (active) setError(e instanceof Error ? e.message : 'Unable to load matches.');
       } finally {

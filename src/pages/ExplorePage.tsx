@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Calendar, Loader2, Lock, MapPin, Search, Tag } from 'lucide-react';
+import { Calendar, ChevronLeft, ChevronRight, Loader2, Lock, MapPin, Search, Tag } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getSignedPhotoUrls } from '../lib/api';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { EXPLORE_PAGE_SIZE, fetchPublicCatalogPage } from '../lib/queries';
+import { isSupabaseConfigured } from '../lib/supabase';
 import { ITEM_CATEGORIES, type PublicItem } from '../types/database';
 
 export function ExplorePage() {
@@ -11,11 +12,22 @@ export function ExplorePage() {
   const [tab, setTab] = useState<'found' | 'lost'>('found');
   const [dataMode, setDataMode] = useState<'live' | 'demo'>('live');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
   const [items, setItems] = useState<PublicItem[]>([]);
   const [signedUrls, setSignedUrls] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
     let active = true;
@@ -27,25 +39,28 @@ export function ExplorePage() {
       setLoading(true);
       setError(null);
       try {
-        const view = tab === 'found' ? 'public_found_items' : 'public_lost_items';
-        const { data, error: fetchErr } = await supabase
-          .from(view)
-          .select('*')
-          .eq('is_demo', dataMode === 'demo')
-          .order('created_at', { ascending: false })
-          .limit(50);
-
-        if (fetchErr) throw fetchErr;
-        const rows = (data ?? []) as PublicItem[];
+        const res = await fetchPublicCatalogPage({
+          tab,
+          isDemo: dataMode === 'demo',
+          search: debouncedSearch,
+          category: categoryFilter,
+          page,
+          pageSize: EXPLORE_PAGE_SIZE,
+        });
         if (!active) return;
-        setItems(rows);
+        setItems(res.items);
+        setTotalCount(res.totalCount);
 
-        if (user && rows.length > 0) {
-          const paths = rows.map((r) => r.image_path).filter((p): p is string => Boolean(p));
+        if (user && res.items.length > 0) {
+          const paths = res.items.map((r) => r.image_path).filter((p): p is string => Boolean(p));
           if (paths.length > 0) {
             const urls = await getSignedPhotoUrls(paths).catch(() => ({}));
             if (active) setSignedUrls(urls);
+          } else {
+            setSignedUrls({});
           }
+        } else {
+          setSignedUrls({});
         }
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : 'Failed to load public items.');
@@ -57,18 +72,11 @@ export function ExplorePage() {
     return () => {
       active = false;
     };
-  }, [tab, dataMode, user]);
+  }, [tab, dataMode, debouncedSearch, categoryFilter, page, user]);
 
-  const filtered = items.filter((item) => {
-    if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
-    if (!search.trim()) return true;
-    const q = search.toLowerCase();
-    return (
-      item.title.toLowerCase().includes(q) ||
-      item.description.toLowerCase().includes(q) ||
-      item.location.toLowerCase().includes(q)
-    );
-  });
+  const totalPages = Math.max(1, Math.ceil(totalCount / EXPLORE_PAGE_SIZE));
+  const rangeStart = totalCount === 0 ? 0 : (page - 1) * EXPLORE_PAGE_SIZE + 1;
+  const rangeEnd = Math.min(totalCount, page * EXPLORE_PAGE_SIZE);
 
   return (
     <div className="space-y-6">
@@ -86,7 +94,10 @@ export function ExplorePage() {
           <div className="flex rounded-2xl border border-[#ECE6FB] bg-white p-1">
             <button
               type="button"
-              onClick={() => setTab('found')}
+              onClick={() => {
+                setTab('found');
+                setPage(1);
+              }}
               className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold ${
                 tab === 'found'
                   ? 'bg-gradient-to-r from-[#6D4AE0] to-[#8B5CF6] text-white'
@@ -97,7 +108,10 @@ export function ExplorePage() {
             </button>
             <button
               type="button"
-              onClick={() => setTab('lost')}
+              onClick={() => {
+                setTab('lost');
+                setPage(1);
+              }}
               className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold ${
                 tab === 'lost'
                   ? 'bg-gradient-to-r from-[#6D4AE0] to-[#8B5CF6] text-white'
@@ -111,7 +125,10 @@ export function ExplorePage() {
           <div className="flex rounded-2xl border border-[#ECE6FB] bg-white p-1">
             <button
               type="button"
-              onClick={() => setDataMode('live')}
+              onClick={() => {
+                setDataMode('live');
+                setPage(1);
+              }}
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold ${
                 dataMode === 'live' ? 'bg-[#EDE7FF] text-[#4C1D95]' : 'text-slate-600'
               }`}
@@ -120,7 +137,10 @@ export function ExplorePage() {
             </button>
             <button
               type="button"
-              onClick={() => setDataMode('demo')}
+              onClick={() => {
+                setDataMode('demo');
+                setPage(1);
+              }}
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold ${
                 dataMode === 'demo' ? 'bg-amber-100 text-amber-900' : 'text-slate-600'
               }`}
@@ -160,7 +180,10 @@ export function ExplorePage() {
           <select
             id="explore-category"
             value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setPage(1);
+            }}
             className="mt-1 w-full rounded-xl border border-[#DDD2FA] bg-white px-3 py-2 text-sm text-slate-900"
           >
             <option value="all">All categories</option>
@@ -186,27 +209,53 @@ export function ExplorePage() {
         </div>
       )}
 
-      {!loading && !error && filtered.length === 0 && (
+      {!loading && !error && items.length === 0 && (
         <div className="recovr-card p-10 text-center">
           <p className="font-display text-lg font-bold text-slate-900">
             No {dataMode === 'demo' ? 'DEMO DATA ' : ''}
             {tab} items match your filters
           </p>
           <p className="mt-1 text-sm text-slate-600">
-            Try switching between Live Reports and DEMO DATA, or submit a new report.
+            Try switching between Live Reports and DEMO DATA, adjusting search/category filters, or submitting a new report.
           </p>
-          <Link
-            to={tab === 'found' ? '/report/found' : '/report/lost'}
-            className="recovr-btn-primary mt-4 inline-flex px-5 py-2.5 text-sm font-semibold"
-          >
-            Report {tab} item
-          </Link>
+          <div className="mt-4 flex flex-wrap justify-center gap-3">
+            {(search || categoryFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setDebouncedSearch('');
+                  setCategoryFilter('all');
+                  setPage(1);
+                }}
+                className="recovr-btn-secondary inline-flex px-4 py-2.5 text-sm font-semibold"
+              >
+                Clear filters
+              </button>
+            )}
+            <Link
+              to={tab === 'found' ? '/report/found' : '/report/lost'}
+              className="recovr-btn-primary inline-flex px-5 py-2.5 text-sm font-semibold"
+            >
+              Report {tab} item
+            </Link>
+          </div>
         </div>
       )}
 
-      {!loading && !error && filtered.length > 0 && (
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {filtered.map((item) => {
+      {!loading && !error && items.length > 0 && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <span>
+              Showing {rangeStart}–{rangeEnd} of {totalCount} matching {tab} reports
+            </span>
+            <span>
+              Page {page} of {totalPages}
+            </span>
+          </div>
+
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {items.map((item) => {
             const imgUrl = item.image_path ? signedUrls[item.image_path] : undefined;
             const dateStr = item.found_at || item.lost_at || item.created_at;
             return (
@@ -265,7 +314,37 @@ export function ExplorePage() {
               </article>
             );
           })}
-        </div>
+          </div>
+
+          {totalPages > 1 && (
+            <nav
+              aria-label="Explore pagination"
+              className="flex items-center justify-center gap-3 pt-2"
+            >
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="recovr-btn-secondary inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold disabled:opacity-40"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                Previous
+              </button>
+              <span className="text-xs font-semibold text-slate-700">
+                Page {page} of {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="recovr-btn-secondary inline-flex items-center gap-1 px-3.5 py-2 text-xs font-semibold disabled:opacity-40"
+              >
+                Next
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </nav>
+          )}
+        </>
       )}
     </div>
   );

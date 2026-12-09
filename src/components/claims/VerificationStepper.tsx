@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, ShieldCheck, Sparkles } from 'lucide-react';
 import type { AnswerCheckResult, VerificationQuestion } from '../../../supabase/functions/_shared/types';
 import type { ClaimRecord } from '../../types/database';
@@ -43,6 +44,16 @@ export function VerificationStepper({
   onSubmitAnswers: () => void;
 }) {
   const displayResults = latestCheck?.results ?? attemptHistory[0]?.results ?? null;
+  const stageHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const hasInteractedRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasInteractedRef.current) {
+      hasInteractedRef.current = true;
+      return;
+    }
+    stageHeadingRef.current?.focus();
+  }, [stage, qIndex]);
 
   return (
     <>
@@ -81,9 +92,13 @@ export function VerificationStepper({
       {isClaimant && stage === 'questions' && questions.length > 0 && (
         <div className="recovr-card p-6 sm:p-8 space-y-6">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
-            <span>
+            <h2
+              ref={stageHeadingRef}
+              tabIndex={-1}
+              className="font-display text-sm font-bold text-slate-800 focus:outline-none"
+            >
               Question {qIndex + 1} of {questions.length}
-            </span>
+            </h2>
             <span>Attempts remaining: {attemptsLeft} of 3</span>
           </div>
 
@@ -142,7 +157,13 @@ export function VerificationStepper({
 
       {isClaimant && stage === 'review' && (
         <div className="recovr-card p-6 sm:p-8 space-y-5">
-          <h2 className="font-display text-xl font-bold text-slate-900">Review Your Answers</h2>
+          <h2
+            ref={stageHeadingRef}
+            tabIndex={-1}
+            className="font-display text-xl font-bold text-slate-900 focus:outline-none"
+          >
+            Review Your Answers
+          </h2>
           <div className="space-y-3">
             {questions.map((q, idx) => (
               <div key={idx} className="rounded-2xl border border-[#ECE6FB] bg-[#F8F5FF]/60 p-4">
@@ -190,7 +211,11 @@ export function VerificationStepper({
               <Sparkles className="h-7 w-7 text-[#6D4AE0]" aria-hidden="true" />
             )}
             <div>
-              <h2 className="font-display text-xl font-bold text-slate-900">
+              <h2
+                ref={stageHeadingRef}
+                tabIndex={-1}
+                className="font-display text-xl font-bold text-slate-900 focus:outline-none"
+              >
                 {claim.status === 'approved' && 'Ownership Approved (3/3 Verified)'}
                 {claim.status === 'returned' && 'Item Successfully Returned'}
                 {claim.status === 'admin_review' && 'Sent to Administrator Review (2/3)'}

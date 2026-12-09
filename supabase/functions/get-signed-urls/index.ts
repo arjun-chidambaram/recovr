@@ -1,19 +1,19 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import { IMAGE_CONSTRAINTS } from '../_shared/config.ts';
 import {
-  corsHeaders,
   createServiceClient,
+  getCorsHeaders,
   jsonResponse,
   requireAuthenticatedUser,
 } from '../_shared/supabaseHelpers.ts';
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response('ok', { headers: getCorsHeaders(req) });
   }
 
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method not allowed' }, 405);
+    return jsonResponse({ error: 'Method not allowed' }, 405, req);
   }
 
   try {
@@ -24,7 +24,7 @@ Deno.serve(async (req: Request) => {
       : [];
 
     if (paths.length === 0) {
-      return jsonResponse({ urls: {} });
+      return jsonResponse({ urls: {} }, 200, req);
     }
 
     const service = createServiceClient();
@@ -39,7 +39,7 @@ Deno.serve(async (req: Request) => {
     const verifiedPaths = paths.filter((p) => allowedSet.has(p));
 
     if (verifiedPaths.length === 0) {
-      return jsonResponse({ urls: {}, expiresInSeconds: IMAGE_CONSTRAINTS.signedUrlTtlSeconds });
+      return jsonResponse({ urls: {}, expiresInSeconds: IMAGE_CONSTRAINTS.signedUrlTtlSeconds }, 200, req);
     }
 
     const { data, error } = await service.storage
@@ -47,7 +47,7 @@ Deno.serve(async (req: Request) => {
       .createSignedUrls(verifiedPaths, IMAGE_CONSTRAINTS.signedUrlTtlSeconds);
 
     if (error || !data) {
-      return jsonResponse({ error: error?.message ?? 'Failed to create signed URLs.' }, 500);
+      return jsonResponse({ error: error?.message ?? 'Failed to create signed URLs.' }, 500, req);
     }
 
     const urls: Record<string, string> = {};
@@ -57,12 +57,12 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    return jsonResponse({ urls, expiresInSeconds: IMAGE_CONSTRAINTS.signedUrlTtlSeconds });
+    return jsonResponse({ urls, expiresInSeconds: IMAGE_CONSTRAINTS.signedUrlTtlSeconds }, 200, req);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unexpected server error';
     if (msg.startsWith('UNAUTHORIZED:')) {
-      return jsonResponse({ error: msg }, 401);
+      return jsonResponse({ error: msg }, 401, req);
     }
-    return jsonResponse({ error: msg }, 500);
+    return jsonResponse({ error: msg }, 500, req);
   }
 });

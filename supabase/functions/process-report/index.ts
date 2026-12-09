@@ -8,9 +8,9 @@ import {
 } from '../_shared/agents/visionDetective.ts';
 import { orchestrateReportPipeline } from '../_shared/orchestrator.ts';
 import {
-  corsHeaders,
   createServiceClient,
   detectImageMimeType,
+  getCorsHeaders,
   jsonResponse,
   makeCoordinatorDb,
   requireAuthenticatedUser,
@@ -19,11 +19,11 @@ import type { MatchableItem, VisionAnalysis } from '../_shared/types.ts';
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response('ok', { headers: getCorsHeaders(req) });
   }
 
   if (req.method !== 'POST') {
-    return jsonResponse({ error: 'Method not allowed' }, 405);
+    return jsonResponse({ error: 'Method not allowed' }, 405, req);
   }
 
   try {
@@ -271,24 +271,25 @@ Deno.serve(async (req: Request) => {
       }
     );
 
-    return jsonResponse(result, 200);
+    return jsonResponse(result, 200, req);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unexpected server error';
     if (msg.startsWith('UNAUTHORIZED:')) {
-      return jsonResponse({ error: msg }, 401);
+      return jsonResponse({ error: msg }, 401, req);
     }
     if (err instanceof GeminiRateLimitError) {
-      return jsonResponse({ error: err.message, code: 'GEMINI_429', nextStep: err.nextStep }, 429);
+      return jsonResponse({ error: err.message, code: 'GEMINI_429', nextStep: err.nextStep }, 429, req);
     }
     if (err instanceof GeminiTransientError) {
       return jsonResponse(
         { error: err.message, code: err.errorCode, nextStep: err.nextStep },
-        err.statusCode >= 400 ? err.statusCode : 503
+        err.statusCode >= 400 ? err.statusCode : 503,
+        req
       );
     }
     if (err instanceof VisionValidationError) {
-      return jsonResponse({ error: err.message }, 400);
+      return jsonResponse({ error: err.message }, 400, req);
     }
-    return jsonResponse({ error: msg }, 500);
+    return jsonResponse({ error: msg }, 500, req);
   }
 });

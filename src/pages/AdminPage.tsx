@@ -3,23 +3,14 @@ import { Link } from 'react-router-dom';
 import { CheckCircle2, Loader2, ShieldAlert, XCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { adminReviewClaim, updateRecoveryStatus } from '../lib/api';
-import { supabase } from '../lib/supabase';
+import { fetchAdminConsoleData, type AdminAuditRow } from '../lib/queries';
 import type { ClaimRecord, MatchRecord } from '../types/database';
-
-interface AuditRow {
-  id: string;
-  action: string;
-  target_type: string;
-  target_id: string | null;
-  details: Record<string, unknown>;
-  created_at: string;
-}
 
 export function AdminPage() {
   const { user, isAdmin } = useAuth();
   const [claims, setClaims] = useState<ClaimRecord[]>([]);
   const [matches, setMatches] = useState<MatchRecord[]>([]);
-  const [audits, setAudits] = useState<AuditRow[]>([]);
+  const [audits, setAudits] = useState<AdminAuditRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,14 +22,10 @@ export function AdminPage() {
     setLoading(true);
     setError(null);
     try {
-      const [{ data: cData }, { data: mData }, { data: aData }] = await Promise.all([
-        supabase.from('claims').select('*').order('created_at', { ascending: false }).limit(25),
-        supabase.from('matches').select('*').order('created_at', { ascending: false }).limit(20),
-        supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(30),
-      ]);
-      setClaims((cData ?? []) as ClaimRecord[]);
-      setMatches((mData ?? []) as MatchRecord[]);
-      setAudits((aData ?? []) as AuditRow[]);
+      const data = await fetchAdminConsoleData();
+      setClaims(data.claims);
+      setMatches(data.matches);
+      setAudits(data.audits);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load admin console.');
     } finally {

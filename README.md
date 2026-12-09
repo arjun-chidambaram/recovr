@@ -42,8 +42,8 @@ flowchart LR
 
 ## 3. Technology & Integration Inventory
 
-- **Frontend**: React 18, TypeScript, Vite 7, Tailwind CSS 3.4, `lucide-react`, `react-router-dom` (with `React.lazy()` route code-splitting for secondary pages).
-- **Backend & Persistence**: Supabase (`Auth`, `PostgreSQL`, private `Storage`, `Deno` Edge Functions).
+- **Frontend**: React 18, TypeScript, Vite 7, Tailwind CSS 3.4, `lucide-react`, `react-router-dom` (with `React.lazy()` route code-splitting and centralized query helpers in `src/lib/queries.ts` powering server-side paginated **Explore** search/filtering).
+- **Backend & Persistence**: Supabase (`Auth` PKCE + `/auth/callback` verification & password reset, `PostgreSQL`, private `Storage`, `Deno` Edge Functions with origin-restricted CORS).
 - **Google Services**: Gemini API (`gemini-4-hydrogen` primary with `gemini-3.5-flash-lite` and `gemini-4-argon` verified fallbacks via `https://generativelanguage.googleapis.com/v1beta/interactions` with `thinking_level: 'low'` and structured JSON Schema output).
 - **Hosting**: Vercel (`recovr-iota.vercel.app`) with SPA rewrites and client-side build environment injection (`VITE_*` only).
 - **Quality & Verification**: TypeScript (`tsc --noEmit`), ESLint 9, Vitest 3 (unit + live Supabase RLS/column-security integration tests), Playwright + `@axe-core/playwright` (WCAG 2.2 AA).
@@ -147,7 +147,8 @@ Provide these in `.env.local` for local dev/testing (never commit `.env.local` o
 
 ## 10. Known Limitations
 
-- Visual matching compares Gemini-extracted structured attributes rather than raw visual vector embeddings.
+- Edge Functions restrict CORS (`supabase/functions/_shared/cors.ts`) to `https://recovr-iota.vercel.app`, Recovr Vercel preview origins, and local development origins (`http://localhost:*` / `http://127.0.0.1:*`) rather than wildcard `*`.
+- Visual matching compares Gemini-extracted structured attributes (`category`, `colour`, `secondary_colour`, `shape`, `material`, `brand`, `distinguishing_features`) rather than raw visual vector embeddings.
 - Sustained Gemini rate limits (HTTP 429) or provider outages (503) fall back across verified Gemini models and save reports with `AI Analysis Pending` and in-place/Dashboard retry instead of blocking submission.
 - Supabase's built-in emailer (`noreply@mail.app.supabase.io`) is free-tier rate-limited (~2/hr); production self-serve email verification requires configuring Custom SMTP and production Redirect URLs in the Supabase Dashboard.
-- Claim/recovery notifications are persisted in PostgreSQL (`notifications` table) with in-app read/unread state rather than external push notifications.
+- Claim, verification, and recovery notifications are currently in-app only (`notifications` PostgreSQL table with read/unread state); external email or push notifications require configuring an external delivery provider.
