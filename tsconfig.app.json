@@ -1,0 +1,30 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedSideEffectImports": true,
+    "types": ["vitest/globals", "node"]
+  },
+  "include": [
+    "src",
+    "supabase/functions/_shared/agents",
+    "supabase/functions/_shared/config.ts",
+    "supabase/functions/_shared/types.ts",
+    "supabase/functions/_shared/orchestrator.ts",
+    "supabase/functions/_shared/claimHandlers.ts",
+    "tests"
+  ]
+}

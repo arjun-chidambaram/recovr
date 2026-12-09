@@ -1,0 +1,111 @@
+export type ItemCategory =
+  | 'electronics'
+  | 'bags'
+  | 'keys'
+  | 'id_cards'
+  | 'clothing'
+  | 'accessories'
+  | 'books'
+  | 'bottles'
+  | 'other';
+
+export interface VisionAnalysis {
+  category: string;
+  colour: string;
+  shape: string;
+  brand: string | null;
+  distinguishing_features: string[];
+  confidence: number;
+  needs_clearer_photo: boolean;
+  warning?: string;
+}
+
+export interface VisionDetectiveInput {
+  imageBytes: Uint8Array;
+  mimeType: string;
+  userTitle?: string;
+  userDescription?: string;
+  isDemo?: boolean;
+}
+
+export interface VisionDetectiveOutput {
+  imageSha256: string;
+  modelName: string;
+  analysis: VisionAnalysis;
+  cached: boolean;
+}
+
+export interface MatchableItem {
+  id: string;
+  user_id: string;
+  title: string;
+  description: string;
+  category: string;
+  location: string;
+  event_at: string; // lost_at or found_at ISO timestamp
+  ai_analysis: Partial<VisionAnalysis> | null;
+  is_demo: boolean;
+}
+
+export interface ScoreComponent {
+  score: number;
+  maxScore: number;
+  reason: string;
+}
+
+export interface MatchBreakdown {
+  category: ScoreComponent;
+  visual_attributes: ScoreComponent;
+  description: ScoreComponent;
+  location: ScoreComponent;
+  time: ScoreComponent;
+  distinguishing_features: ScoreComponent;
+  matching_characteristics: string[];
+  differences: string[];
+}
+
+export interface MatchCandidateResult {
+  lost_item_id: string;
+  found_item_id: string;
+  score: number;
+  confidence_label: 'high' | 'medium';
+  breakdown: MatchBreakdown;
+}
+
+export type ClueCategory =
+  | 'sticker_or_mark'
+  | 'contents_or_pocket'
+  | 'engraving_or_serial'
+  | 'case_or_accessory'
+  | 'damage_or_wear'
+  | 'lockscreen_or_tag'
+  | 'other';
+
+export interface PrivateClue {
+  category: ClueCategory;
+  prompt_hint?: string;
+  answer: string;
+}
+
+export interface VerificationQuestion {
+  index: number;
+  category: ClueCategory;
+  question: string;
+}
+
+export interface AnswerCheckItemResult {
+  index: number;
+  question: string;
+  matched: boolean;
+  overlapRatio: number;
+}
+
+export type VerificationOutcome = 'approved' | 'admin_review' | 'rejected';
+
+export interface AnswerCheckResult {
+  attemptNumber: number;
+  correctCount: number;
+  totalQuestions: number;
+  outcome: VerificationOutcome;
+  results: AnswerCheckItemResult[];
+}
