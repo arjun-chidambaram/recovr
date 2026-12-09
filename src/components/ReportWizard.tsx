@@ -6,9 +6,11 @@ import {
   ArrowRight,
   Camera,
   CheckCircle2,
+  Clock,
   Loader2,
   Lock,
   MapPin,
+  RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -53,6 +55,7 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
 
   // Submission state
   const [submitting, setSubmitting] = useState(false);
+  const [retryingAi, setRetryingAi] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [createdItemId, setCreatedItemId] = useState<string | null>(null);
   const [pipelineResult, setPipelineResult] = useState<ProcessReportResponse | null>(null);
@@ -208,8 +211,28 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
         }
       }
 
-      const result = await processReport(reportType, itemId);
-      setPipelineResult(result);
+      try {
+        const result = await processReport(reportType, itemId);
+        setPipelineResult(result);
+      } catch (edgeErr) {
+        const edgeMsg =
+          edgeErr instanceof Error
+            ? edgeErr.message
+            : 'Vision Detective is temporarily unavailable.';
+        setPipelineResult({
+          aiPending: true,
+          aiError: edgeMsg,
+          aiErrorCode: 'AI_UNAVAILABLE',
+          aiNextStep:
+            'Your report and private verification clues are safely saved. Click "Retry AI Analysis" below or retry later from your Dashboard.',
+          vision: null,
+          matches: [],
+          steps: [
+            'Report and private clues saved to Supabase database.',
+            'Vision Detective did not complete; report marked AI Analysis Pending without fabricated attributes.',
+          ],
+        });
+      }
     } catch (err) {
       setSubmitError(
         err instanceof Error ? err.message : 'Unable to submit report and run Vision Detective.'
@@ -219,28 +242,105 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
     }
   };
 
+  const handleRetryAi = async () => {
+    if (!createdItemId || retryingAi) return;
+    setRetryingAi(true);
+    try {
+      const result = await processReport(reportType, createdItemId);
+      setPipelineResult(result);
+    } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : 'Vision Detective retry failed. Please try again shortly.';
+      setPipelineResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              aiPending: true,
+              aiError: errMsg,
+              aiNextStep:
+                'Your report remains saved. Try again in a few moments or retry later from your Dashboard.',
+            }
+          : null
+      );
+    } finally {
+      setRetryingAi(false);
+    }
+  };
+
   if (pipelineResult) {
-    const analysis = pipelineResult.vision.analysis;
+    const vision = pipelineResult.vision;
+    const analysis = vision?.analysis ?? null;
+    const isAiPending = Boolean(pipelineResult.aiPending || !vision || !analysis);
     return (
       <div className="mx-auto max-w-3xl space-y-6">
         <div className="recovr-card p-6 sm:p-8" aria-live="polite">
           <div className="flex items-start gap-3">
-            <CheckCircle2 className="mt-1 h-7 w-7 shrink-0 text-emerald-600" aria-hidden="true" />
+            {isAiPending ? (
+              <Clock className="mt-1 h-7 w-7 shrink-0 text-amber-600" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="mt-1 h-7 w-7 shrink-0 text-emerald-600" aria-hidden="true" />
+            )}
             <div>
               <h1 className="font-display text-2xl font-bold text-slate-900">
-                {headingWord} Report Analyzed &amp; Saved
+                {isAiPending
+                  ? `${headingWord} Report Saved (AI Analysis Pending)`
+                  : `${headingWord} Report Analyzed & Saved`}
               </h1>
-              <p className="mt-1 text-sm text-slate-600">
-                Vision Detective analyzed your photo with{' '}
-                <code className="rounded bg-[#F8F5FF] px-1.5 py-0.5 text-xs font-semibold text-[#6D4AE0]">
-                  {pipelineResult.vision.modelName}
-                </code>{' '}
-                {pipelineResult.vision.cached ? '(from SHA-256 cache)' : '(live call)'}.
-              </p>
+              {vision ? (
+                <p className="mt-1 text-sm text-slate-600">
+                  Vision Detective analyzed your photo with{' '}
+                  <code className="rounded bg-[#F8F5FF] px-1.5 py-0.5 text-xs font-semibold text-[#6D4AE0]">
+                    {vision.modelName}
+                  </code>{' '}
+                  {vision.cached ? '(from SHA-256 cache)' : '(live call)'}.
+                </p>
+              ) : (
+                <p className="mt-1 text-sm text-slate-600">
+                  Your report and private verification clues have been saved without waiting for Gemini AI.
+                </p>
+              )}
             </div>
           </div>
 
-          {analysis.needs_clearer_photo && (
+          {isAiPending && (
+            <div
+              role="alert"
+              className="mt-4 flex flex-col gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" aria-hidden="true" />
+                <div>
+                  <p className="font-semibold">
+                    AI Analysis Pending
+                    {pipelineResult.aiErrorCode ? ` (${pipelineResult.aiErrorCode})` : ''}
+                  </p>
+                  <p className="mt-0.5 text-amber-900">
+                    {pipelineResult.aiError || 'Gemini Vision is currently unavailable.'}
+                  </p>
+                  {pipelineResult.aiNextStep && (
+                    <p className="mt-1 text-xs text-amber-800">{pipelineResult.aiNextStep}</p>
+                  )}
+                </div>
+              </div>
+              {createdItemId && (
+                <button
+                  type="button"
+                  onClick={handleRetryAi}
+                  disabled={retryingAi}
+                  className="inline-flex shrink-0 items-center justify-center gap-2 rounded-btn bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+                >
+                  {retryingAi ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {retryingAi ? 'Retrying AI Analysis...' : 'Retry AI Analysis'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {analysis?.needs_clearer_photo && (
             <div
               role="alert"
               className="mt-4 flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
@@ -258,41 +358,50 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600">
                 Extracted Visual Attributes
               </h2>
-              <dl className="mt-3 space-y-1.5 text-sm">
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-600">Category</dt>
-                  <dd className="font-semibold text-slate-900">{analysis.category}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-600">Colour</dt>
-                  <dd className="font-semibold text-slate-900">{analysis.colour}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-600">Shape</dt>
-                  <dd className="font-semibold text-slate-900">{analysis.shape}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-600">Brand</dt>
-                  <dd className="font-semibold text-slate-900">{analysis.brand || 'Not legible'}</dd>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-600">Vision Confidence</dt>
-                  <dd className="font-semibold text-[#6D4AE0]">
-                    {Math.round(analysis.confidence * 100)}%
-                  </dd>
-                </div>
-              </dl>
-              {analysis.distinguishing_features.length > 0 && (
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {analysis.distinguishing_features.map((feat, i) => (
-                    <span
-                      key={i}
-                      className="rounded-full border border-[#DDD2FA] bg-white px-2.5 py-0.5 text-xs font-medium text-slate-700"
-                    >
-                      {feat}
-                    </span>
-                  ))}
-                </div>
+              {analysis ? (
+                <>
+                  <dl className="mt-3 space-y-1.5 text-sm">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-600">Category</dt>
+                      <dd className="font-semibold text-slate-900">{analysis.category}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-600">Colour</dt>
+                      <dd className="font-semibold text-slate-900">{analysis.colour}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-600">Shape</dt>
+                      <dd className="font-semibold text-slate-900">{analysis.shape}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-600">Brand</dt>
+                      <dd className="font-semibold text-slate-900">{analysis.brand || 'Not legible'}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-600">Vision Confidence</dt>
+                      <dd className="font-semibold text-[#6D4AE0]">
+                        {Math.round(analysis.confidence * 100)}%
+                      </dd>
+                    </div>
+                  </dl>
+                  {analysis.distinguishing_features.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {analysis.distinguishing_features.map((feat, i) => (
+                        <span
+                          key={i}
+                          className="rounded-full border border-[#DDD2FA] bg-white px-2.5 py-0.5 text-xs font-medium text-slate-700"
+                        >
+                          {feat}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="mt-3 text-sm text-slate-600">
+                  AI visual extraction is pending. No visual attributes have been fabricated — use
+                  &ldquo;Retry AI Analysis&rdquo; above or from your Dashboard once Gemini Vision recovers.
+                </p>
               )}
             </div>
 

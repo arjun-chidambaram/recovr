@@ -3,12 +3,16 @@ import type { ClaimRecord, MatchCandidateResult, RecoveryRecord, VisionAnalysis 
 import type { AnswerCheckResult } from '../../supabase/functions/_shared/types';
 
 export interface ProcessReportResponse {
+  aiPending?: boolean;
+  aiError?: string | null;
+  aiErrorCode?: string | null;
+  aiNextStep?: string | null;
   vision: {
     imageSha256: string;
     modelName: string;
     analysis: VisionAnalysis;
     cached: boolean;
-  };
+  } | null;
   matches: Array<MatchCandidateResult & { id: string; created: boolean }>;
   steps: string[];
 }

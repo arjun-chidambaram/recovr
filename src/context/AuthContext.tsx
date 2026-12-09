@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
@@ -78,9 +78,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const refreshProfile = async () => {
-    await loadRoleAndProfile(user);
-  };
+  const refreshProfile = useCallback(async () => {
+    if (!isSupabaseConfigured) return;
+    const { data } = await supabase.auth.getSession();
+    const currentUser = data.session?.user ?? null;
+    setSession(data.session ?? null);
+    setUser(currentUser);
+    await loadRoleAndProfile(currentUser);
+  }, []);
 
   const signOut = async () => {
     await supabase.auth.signOut();

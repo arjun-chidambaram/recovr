@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Loader2, Lock, RefreshCw } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { CheckCircle2, Loader2, Lock, RefreshCw } from 'lucide-react';
 import { AgentActivityCard, type AgentLogRow } from '../components/dashboard/AgentActivityCard';
 import { DashboardSidebar } from '../components/dashboard/DashboardSidebar';
 import { NotificationsCard } from '../components/dashboard/NotificationsCard';
@@ -27,9 +27,20 @@ export function DashboardPage() {
   const [claims, setClaims] = useState<ClaimRecord[]>([]);
   const [agentLogs, setAgentLogs] = useState<AgentLogRow[]>([]);
   const [myReports, setMyReports] = useState<Array<PublicItem & { kind: 'lost' | 'found' }>>([]);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [verifiedBanner, setVerifiedBanner] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [retryMsg, setRetryMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (searchParams.get('verified') === '1') {
+      setVerifiedBanner(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete('verified');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const isDemo = dataMode === 'demo';
 
@@ -141,9 +152,19 @@ export function DashboardPage() {
     setRetryMsg(null);
     try {
       const res = await processReport(kind, itemId);
-      setRetryMsg(
-        `Vision Detective completed via ${res.vision.modelName} (${Math.round(res.vision.analysis.confidence * 100)}% confidence, ${res.matches.length} matches).`
-      );
+      if (res.aiPending || !res.vision) {
+        setRetryMsg(
+          `AI Analysis still pending (${res.aiErrorCode ?? 'AI_UNAVAILABLE'}): ${
+            res.aiError ?? 'Gemini Vision unavailable.'
+          } ${res.aiNextStep ?? ''}`.trim()
+        );
+      } else {
+        setRetryMsg(
+          `Vision Detective completed via ${res.vision.modelName} (${Math.round(
+            res.vision.analysis.confidence * 100
+          )}% confidence, ${res.matches.length} matches).`
+        );
+      }
       await load();
     } catch (e) {
       setRetryMsg(e instanceof Error ? e.message : 'Unable to run Vision Detective.');
@@ -195,6 +216,28 @@ export function DashboardPage() {
             </button>
           </div>
         </div>
+
+        {verifiedBanner && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="recovr-card flex flex-wrap items-center justify-between gap-3 border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"
+          >
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" />
+              <span>
+                Email confirmed! Your Recovr student account is verified and signed in.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVerifiedBanner(false)}
+              className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {retryMsg && (
           <div

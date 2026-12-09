@@ -216,7 +216,7 @@ describe('orchestrateReportPipeline', () => {
     expect(agentNames).toContain('recovery_coordinator');
   });
 
-  it('aborts downstream matching and logs failure if Vision Detective rejects with 429', async () => {
+  it('aborts downstream matching and logs failure when allowPendingFallback is false and Vision Detective hits 429', async () => {
     const { db, agentLogs } = createMemoryDb();
     const fetchCounterparts = vi.fn(async () => []);
     const originalFetch = globalThis.fetch;
@@ -248,6 +248,10 @@ describe('orchestrateReportPipeline', () => {
           {
             geminiApiKey: 'test-key',
             db,
+            models: ['gemini-4-hydrogen'],
+            allowPendingFallback: false,
+            sleepFn: async () => {},
+            jitterFn: () => 0,
             cache: {
               async getBySha256() {
                 return null;
@@ -271,7 +275,64 @@ describe('orchestrateReportPipeline', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
-  }, 15_000);
+  });
+
+  it('saves report cleanly as AI Pending without fabricating AI fields when Gemini returns 503', async () => {
+    const { db, agentLogs } = createMemoryDb();
+    const saveVisionResult = vi.fn(async () => {});
+    const fetchCounterparts = vi.fn(async () => []);
+
+    const result = await orchestrateReportPipeline(
+      {
+        reportType: 'lost',
+        item: {
+          id: 'lost-503',
+          user_id: 'user-a',
+          title: 'Campus Backpack',
+          description: 'Black backpack near library',
+          category: 'bags',
+          location: 'Main Library',
+          event_at: new Date().toISOString(),
+          ai_analysis: null,
+          is_demo: false,
+        },
+        imageBytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8]),
+        mimeType: 'image/jpeg',
+        userId: 'user-a',
+      },
+      {
+        geminiApiKey: 'test-key',
+        db,
+        models: ['gemini-4-hydrogen'],
+        sleepFn: async () => {},
+        jitterFn: () => 0,
+        fetchFn: vi.fn(async () =>
+          new Response(JSON.stringify({ error: { code: 'service_unavailable' } }), { status: 503 })
+        ) as unknown as typeof fetch,
+        cache: {
+          async getBySha256() {
+            return null;
+          },
+          async save() {},
+        },
+        fetchCounterparts,
+        saveVisionResult,
+        async upsertMatch() {
+          return { id: 'none', created: false };
+        },
+        async markItemMatched() {},
+      }
+    );
+
+    expect(result.aiPending).toBe(true);
+    expect(result.vision).toBeNull();
+    expect(result.aiErrorCode).toBe('GEMINI_503');
+    expect(saveVisionResult).not.toHaveBeenCalled();
+    expect(fetchCounterparts).toHaveBeenCalledTimes(1);
+    expect(
+      agentLogs.some((l) => l.agent_name === 'vision_detective' && l.status === 'failed')
+    ).toBe(true);
+  });
 });
 
 describe('claimHandlers lifecycle, admin review, retry, and authorization', () => {

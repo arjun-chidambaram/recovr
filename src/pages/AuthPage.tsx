@@ -1,7 +1,12 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, Loader2, LogIn, UserPlus } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, LogIn, MailCheck, RefreshCw, UserPlus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import {
+  classifyVerificationError,
+  getAuthCallbackUrl,
+  resendSignupConfirmation,
+} from '../lib/authVerification';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 export function AuthPage() {
@@ -12,6 +17,8 @@ export function AuthPage() {
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
@@ -25,15 +32,17 @@ export function AuthPage() {
       return;
     }
 
+    const trimmedEmail = email.trim();
     setLoading(true);
     try {
       if (mode === 'register') {
         const { data, error: signUpErr } = await supabase.auth.signUp({
-          email: email.trim(),
+          email: trimmedEmail,
           password,
           options: {
+            emailRedirectTo: getAuthCallbackUrl(window.location.origin),
             data: {
-              full_name: fullName.trim() || email.split('@')[0],
+              full_name: fullName.trim() || trimmedEmail.split('@')[0],
             },
           },
         });
@@ -43,13 +52,14 @@ export function AuthPage() {
           await refreshProfile();
           navigate('/dashboard');
         } else {
+          setPendingVerificationEmail(trimmedEmail);
           setInfo(
-            'Account created! If email confirmation is enabled in Supabase Auth, check your inbox or sign in once confirmed.'
+            `Confirmation email sent to ${trimmedEmail}. Open the link in that email to verify your account and sign in automatically.`
           );
         }
       } else {
         const { error: signInErr } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
+          email: trimmedEmail,
           password,
         });
         if (signInErr) throw signInErr;
@@ -57,10 +67,29 @@ export function AuthPage() {
         navigate('/dashboard');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.');
+      const rawMsg = err instanceof Error ? err.message : 'Authentication failed.';
+      if (rawMsg.toLowerCase().includes('email not confirmed')) {
+        setPendingVerificationEmail(trimmedEmail);
+      }
+      const classified = classifyVerificationError(undefined, rawMsg);
+      setError(classified.kind === 'unknown' ? rawMsg : classified.message);
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleResendVerification = async () => {
+    const targetEmail = (pendingVerificationEmail ?? email).trim();
+    if (!targetEmail) return;
+    setResending(true);
+    setError(null);
+    const result = await resendSignupConfirmation(targetEmail, window.location.origin);
+    if (result.ok) {
+      setInfo(result.message);
+    } else {
+      setError(result.message);
+    }
+    setResending(false);
   };
 
   return (
@@ -81,6 +110,7 @@ export function AuthPage() {
             type="button"
             onClick={() => {
               setMode('login');
+              setPendingVerificationEmail(null);
               setError(null);
               setInfo(null);
             }}
@@ -96,6 +126,7 @@ export function AuthPage() {
             type="button"
             onClick={() => {
               setMode('register');
+              setPendingVerificationEmail(null);
               setError(null);
               setInfo(null);
             }}
@@ -124,9 +155,50 @@ export function AuthPage() {
           <div
             role="status"
             aria-live="polite"
-            className="mb-4 rounded-2xl border border-violet-200 bg-[#F8F5FF] p-3 text-sm text-[#4C1D95]"
+            className="mb-4 rounded-2xl border border-violet-200 bg-[#F8F5FF] p-4 text-sm text-[#4C1D95]"
           >
-            {info}
+            <div className="flex items-start gap-2.5">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#6D4AE0]" aria-hidden="true" />
+              <span>{info}</span>
+            </div>
+          </div>
+        )}
+
+        {pendingVerificationEmail && (
+          <div className="mb-4 rounded-2xl border border-[#DDD2FA] bg-[#F8F5FF]/70 p-4 text-xs text-slate-700">
+            <div className="flex items-center gap-2 font-semibold text-slate-900">
+              <MailCheck className="h-4 w-4 text-[#6D4AE0]" aria-hidden="true" />
+              <span>Pending verification for {pendingVerificationEmail}</span>
+            </div>
+            <p className="mt-1">
+              Did not receive the email or did the link expire? Request a new confirmation link, or return to Sign in once confirmed.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={resending}
+                className="inline-flex items-center gap-1.5 rounded-btn bg-[#6D4AE0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#5B39CB] disabled:opacity-60"
+              >
+                {resending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{resending ? 'Resending...' : 'Resend verification email'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setPendingVerificationEmail(null);
+                  setError(null);
+                }}
+                className="rounded-btn border border-[#DDD2FA] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Back to Sign in
+              </button>
+            </div>
           </div>
         )}
 

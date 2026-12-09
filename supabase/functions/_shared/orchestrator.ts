@@ -4,8 +4,10 @@ import {
   type CoordinatorDbClient,
 } from './agents/recoveryCoordinator.ts';
 import {
+  GeminiTransientError,
   runVisionDetective,
   type VisionCacheAdapter,
+  type VisionDiagnostics,
 } from './agents/visionDetective.ts';
 import type {
   MatchCandidateResult,
@@ -17,6 +19,11 @@ export interface OrchestratorReportDeps {
   geminiApiKey: string;
   cache: VisionCacheAdapter;
   db: CoordinatorDbClient;
+  fetchFn?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+  jitterFn?: (maxJitterMs: number) => number;
+  models?: readonly string[];
+  allowPendingFallback?: boolean;
   fetchCounterparts: (
     reportType: 'lost' | 'found',
     isDemo: boolean
@@ -43,7 +50,11 @@ export interface OrchestratorReportInput {
 }
 
 export interface OrchestratorReportResult {
-  vision: VisionDetectiveOutput;
+  aiPending: boolean;
+  aiError?: string;
+  aiErrorCode?: string;
+  aiNextStep?: string;
+  vision: VisionDetectiveOutput | null;
   matches: Array<MatchCandidateResult & { id: string; created: boolean }>;
   steps: string[];
 }
@@ -54,6 +65,7 @@ export async function orchestrateReportPipeline(
 ): Promise<OrchestratorReportResult> {
   const steps: string[] = [];
   const startAll = Date.now();
+  const allowPendingFallback = deps.allowPendingFallback ?? true;
 
   await deps.db.insertAgentLog({
     agent_name: 'orchestrator',
@@ -67,7 +79,12 @@ export async function orchestrateReportPipeline(
 
   // Step 1: Vision Detective
   const tVision = Date.now();
-  let vision: VisionDetectiveOutput;
+  let vision: VisionDetectiveOutput | null = null;
+  let aiPending = false;
+  let aiError: string | undefined;
+  let aiErrorCode: string | undefined;
+  let aiNextStep: string | undefined;
+
   try {
     vision = await runVisionDetective(
       {
@@ -80,6 +97,10 @@ export async function orchestrateReportPipeline(
       {
         apiKey: deps.geminiApiKey,
         cache: deps.cache,
+        fetchFn: deps.fetchFn,
+        sleepFn: deps.sleepFn,
+        jitterFn: deps.jitterFn,
+        models: deps.models,
       }
     );
 
@@ -106,6 +127,10 @@ export async function orchestrateReportPipeline(
         : `Vision Detective analyzed image via ${vision.modelName}`
     );
   } catch (err) {
+    const transient = err instanceof GeminiTransientError ? err : null;
+    const diagnostics: VisionDiagnostics | undefined = transient?.diagnostics;
+    const safeErrMsg = err instanceof Error ? err.message : String(err);
+
     await deps.db.insertAgentLog({
       agent_name: 'vision_detective',
       action: 'analyze_item_photo',
@@ -114,17 +139,40 @@ export async function orchestrateReportPipeline(
       related_entity_type: `${input.reportType}_item`,
       related_entity_id: input.item.id,
       duration_ms: Date.now() - tVision,
-      error_message: err instanceof Error ? err.message : String(err),
+      metadata: diagnostics
+        ? {
+            error_code: transient?.errorCode,
+            models_attempted: diagnostics.modelsAttempted,
+            statuses: diagnostics.statuses,
+          }
+        : undefined,
+      error_message: safeErrMsg,
       is_demo: input.item.is_demo,
     });
-    throw err;
+
+    const isRecoverableGeminiOutage =
+      transient !== null ||
+      safeErrMsg.includes('GEMINI_API_KEY') ||
+      safeErrMsg.includes('Gemini Vision API');
+
+    if (!allowPendingFallback || !isRecoverableGeminiOutage) {
+      throw err;
+    }
+
+    aiPending = true;
+    aiError = safeErrMsg;
+    aiErrorCode = transient?.errorCode ?? 'GEMINI_UNAVAILABLE';
+    aiNextStep =
+      transient?.nextStep ??
+      'Report saved with AI analysis pending. Retry AI analysis shortly from this page or your Dashboard.';
+    steps.push('Vision Detective queued report as AI Pending after Gemini unavailability (no AI fields fabricated)');
   }
 
-  // Step 2: Matching Detective
+  // Step 2: Matching Detective (uses real AI analysis if available, otherwise strictly metadata/text/location/time only)
   const tMatch = Date.now();
   const enrichedSource: MatchableItem = {
     ...input.item,
-    ai_analysis: vision.analysis,
+    ai_analysis: vision ? vision.analysis : null,
   };
   const counterparts = await deps.fetchCounterparts(input.reportType, input.item.is_demo);
   const candidates = runMatchingDetective(input.reportType, enrichedSource, counterparts);
@@ -179,10 +227,13 @@ export async function orchestrateReportPipeline(
     metadata: {
       evaluated_count: counterparts.length,
       matches_found: savedMatches.length,
+      used_ai_visuals: Boolean(vision),
     },
     is_demo: input.item.is_demo,
   });
-  steps.push(`Matching Detective evaluated ${counterparts.length} candidates, found ${savedMatches.length} matches (>=50)`);
+  steps.push(
+    `Matching Detective evaluated ${counterparts.length} candidates${vision ? '' : ' (metadata-only while AI pending)'}, found ${savedMatches.length} matches (>=50)`
+  );
 
   await deps.db.insertAgentLog({
     agent_name: 'recovery_coordinator',
@@ -203,11 +254,15 @@ export async function orchestrateReportPipeline(
     related_entity_type: `${input.reportType}_item`,
     related_entity_id: input.item.id,
     duration_ms: Date.now() - startAll,
-    metadata: { steps },
+    metadata: { ai_pending: aiPending, steps },
     is_demo: input.item.is_demo,
   });
 
   return {
+    aiPending,
+    aiError,
+    aiErrorCode,
+    aiNextStep,
     vision,
     matches: savedMatches,
     steps,

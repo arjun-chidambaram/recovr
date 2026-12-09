@@ -8,6 +8,9 @@ import { LandingPage } from './pages/LandingPage';
 const AuthPage = lazy(() =>
   import('./pages/AuthPage').then((m) => ({ default: m.AuthPage }))
 );
+const AuthCallbackPage = lazy(() =>
+  import('./pages/AuthCallbackPage').then((m) => ({ default: m.AuthCallbackPage }))
+);
 const ExplorePage = lazy(() =>
   import('./pages/ExplorePage').then((m) => ({ default: m.ExplorePage }))
 );
@@ -71,6 +74,14 @@ export function App() {
               element={
                 <PageShell title="Sign in">
                   <AuthPage />
+                </PageShell>
+              }
+            />
+            <Route
+              path="/auth/callback"
+              element={
+                <PageShell title="Confirming Email">
+                  <AuthCallbackPage />
                 </PageShell>
               }
             />

@@ -1,10 +1,12 @@
 export const GEMINI_CONFIG = {
   model: 'gemini-4-hydrogen',
+  fallbackModels: ['gemini-3.5-flash-lite', 'gemini-4-argon'] as readonly string[],
   apiBase: 'https://generativelanguage.googleapis.com/v1beta',
   apiRevision: '2026-05-20',
-  maxRetries: 3,
-  baseBackoffMs: 800,
-  requestTimeoutMs: 90_000,
+  maxRetries: 2,
+  baseBackoffMs: 700,
+  maxJitterMs: 300,
+  requestTimeoutMs: 45_000,
   confidenceThreshold: 0.6,
   rateLimitPerHour: 10,
 } as const;

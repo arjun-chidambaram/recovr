@@ -2,7 +2,9 @@ import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import { GEMINI_CONFIG, IMAGE_CONSTRAINTS } from '../_shared/config.ts';
 import {
   GeminiRateLimitError,
+  GeminiTransientError,
   VisionValidationError,
+  listSupportedGeminiModels,
 } from '../_shared/agents/visionDetective.ts';
 import { orchestrateReportPipeline } from '../_shared/orchestrator.ts';
 import {
@@ -27,9 +29,22 @@ Deno.serve(async (req: Request) => {
   try {
     const user = await requireAuthenticatedUser(req);
     const body = (await req.json()) as {
+      action?: 'process' | 'list_models';
       reportType?: 'lost' | 'found';
       itemId?: string;
     };
+
+    if (body.action === 'list_models') {
+      const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? '';
+      const info = await listSupportedGeminiModels(geminiApiKey);
+      return jsonResponse({
+        configuredPrimary: GEMINI_CONFIG.model,
+        fallbackModels: GEMINI_CONFIG.fallbackModels,
+        apiBase: GEMINI_CONFIG.apiBase,
+        status: info.status,
+        availableModels: info.models,
+      });
+    }
 
     if (body.reportType !== 'lost' && body.reportType !== 'found') {
       return jsonResponse({ error: 'reportType must be "lost" or "found".' }, 400);
@@ -264,6 +279,12 @@ Deno.serve(async (req: Request) => {
     }
     if (err instanceof GeminiRateLimitError) {
       return jsonResponse({ error: err.message, code: 'GEMINI_429', nextStep: err.nextStep }, 429);
+    }
+    if (err instanceof GeminiTransientError) {
+      return jsonResponse(
+        { error: err.message, code: err.errorCode, nextStep: err.nextStep },
+        err.statusCode >= 400 ? err.statusCode : 503
+      );
     }
     if (err instanceof VisionValidationError) {
       return jsonResponse({ error: err.message }, 400);
