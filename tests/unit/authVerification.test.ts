@@ -2,9 +2,11 @@ import type { Session } from '@supabase/supabase-js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   classifyVerificationError,
+  completePasswordReset,
   getAuthCallbackUrl,
   parseAuthCallbackParams,
   processAuthCallback,
+  requestPasswordReset,
   resendSignupConfirmation,
   type AuthClientLike,
 } from '../../src/lib/authVerification';
@@ -33,6 +35,8 @@ function makeAuthMock(overrides: Partial<AuthClientLike> = {}): AuthClientLike {
       error: null,
     })),
     resend: vi.fn(async () => ({ error: null })),
+    resetPasswordForEmail: vi.fn(async () => ({ error: null })),
+    updateUser: vi.fn(async () => ({ error: null })),
     ...overrides,
   };
 }
@@ -68,7 +72,7 @@ describe('Supabase email verification flow helpers', () => {
     const authMock = makeAuthMock();
     const res = await processAuthCallback({ search: '?code=pkce-code-1', hash: '' }, authMock);
 
-    expect(res).toEqual({ status: 'verified', method: 'pkce' });
+    expect(res).toEqual({ status: 'verified', method: 'pkce', flowType: null });
     expect(authMock.exchangeCodeForSession).toHaveBeenCalledWith('pkce-code-1');
   });
 
@@ -79,7 +83,7 @@ describe('Supabase email verification flow helpers', () => {
       authMock
     );
 
-    expect(res).toEqual({ status: 'verified', method: 'otp' });
+    expect(res).toEqual({ status: 'verified', method: 'otp', flowType: 'signup' });
     expect(authMock.verifyOtp).toHaveBeenCalledWith({
       token_hash: 'tok-123',
       type: 'signup',
@@ -92,8 +96,34 @@ describe('Supabase email verification flow helpers', () => {
     });
     const res = await processAuthCallback({ search: '?code=already-used', hash: '' }, authMock);
 
-    expect(res).toEqual({ status: 'verified', method: 'existing_session' });
+    expect(res).toEqual({ status: 'verified', method: 'existing_session', flowType: null });
     expect(authMock.exchangeCodeForSession).not.toHaveBeenCalled();
+  });
+
+  it('supports password recovery OTP verification and password update helpers', async () => {
+    const authMock = makeAuthMock();
+    const resetReq = await requestPasswordReset(
+      'student@campus.edu',
+      'https://recovr-iota.vercel.app',
+      authMock
+    );
+    expect(resetReq.ok).toBe(true);
+    expect(authMock.resetPasswordForEmail).toHaveBeenCalledWith('student@campus.edu', {
+      redirectTo: 'https://recovr-iota.vercel.app/auth/callback?type=recovery',
+    });
+
+    const cb = await processAuthCallback(
+      { search: '?token_hash=rec-123&type=recovery', hash: '' },
+      authMock
+    );
+    expect(cb).toEqual({ status: 'verified', method: 'otp', flowType: 'recovery' });
+
+    const shortPass = await completePasswordReset('123', authMock);
+    expect(shortPass.ok).toBe(false);
+
+    const updated = await completePasswordReset('NewCampusPass2026!', authMock);
+    expect(updated.ok).toBe(true);
+    expect(authMock.updateUser).toHaveBeenCalledWith({ password: 'NewCampusPass2026!' });
   });
 
   it('classifies expired confirmation links clearly', async () => {

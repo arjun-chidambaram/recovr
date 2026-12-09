@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Loader2, LogIn, MailCheck, RefreshCw, UserPlus } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, KeyRound, Loader2, LogIn, MailCheck, RefreshCw, UserPlus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   classifyVerificationError,
   getAuthCallbackUrl,
+  requestPasswordReset,
   resendSignupConfirmation,
 } from '../lib/authVerification';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -12,7 +13,7 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase';
 export function AuthPage() {
   const navigate = useNavigate();
   const { refreshProfile } = useAuth();
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -57,6 +58,13 @@ export function AuthPage() {
             `Confirmation email sent to ${trimmedEmail}. Open the link in that email to verify your account and sign in automatically.`
           );
         }
+      } else if (mode === 'forgot') {
+        const res = await requestPasswordReset(trimmedEmail, window.location.origin);
+        if (res.ok) {
+          setInfo(res.message);
+        } else {
+          setError(res.message);
+        }
       } else {
         const { error: signInErr } = await supabase.auth.signInWithPassword({
           email: trimmedEmail,
@@ -97,7 +105,11 @@ export function AuthPage() {
       <div className="recovr-card p-6 sm:p-8">
         <div className="mb-6 text-center">
           <h1 className="font-display text-2xl font-extrabold text-slate-900">
-            {mode === 'login' ? 'Welcome back to ' : 'Join '}
+            {mode === 'login'
+              ? 'Welcome back to '
+              : mode === 'forgot'
+              ? 'Reset password for '
+              : 'Join '}
             <span className="text-[#7C4DFF]">Recovr</span>
           </h1>
           <p className="mt-1 text-sm text-slate-600">
@@ -236,22 +248,40 @@ export function AuthPage() {
             />
           </div>
 
-          <div>
-            <label htmlFor="auth-password" className="block text-sm font-semibold text-slate-800">
-              Password
-            </label>
-            <input
-              id="auth-password"
-              type="password"
-              required
-              minLength={6}
-              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 6 characters"
-              className="mt-1.5 w-full rounded-xl border border-[#DDD2FA] bg-white px-3.5 py-2.5 text-sm text-slate-900"
-            />
-          </div>
+          {mode !== 'forgot' && (
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="auth-password" className="block text-sm font-semibold text-slate-800">
+                  Password
+                </label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('forgot');
+                      setPendingVerificationEmail(null);
+                      setError(null);
+                      setInfo(null);
+                    }}
+                    className="text-xs font-semibold text-[#6D4AE0] hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <input
+                id="auth-password"
+                type="password"
+                required
+                minLength={6}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 6 characters"
+                className="mt-1.5 w-full rounded-xl border border-[#DDD2FA] bg-white px-3.5 py-2.5 text-sm text-slate-900"
+              />
+            </div>
+          )}
 
           <button
             type="submit"
@@ -262,11 +292,33 @@ export function AuthPage() {
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : mode === 'login' ? (
               <LogIn className="h-4 w-4" aria-hidden="true" />
+            ) : mode === 'forgot' ? (
+              <KeyRound className="h-4 w-4" aria-hidden="true" />
             ) : (
               <UserPlus className="h-4 w-4" aria-hidden="true" />
             )}
-            <span>{mode === 'login' ? 'Sign in' : 'Create Student Account'}</span>
+            <span>
+              {mode === 'login'
+                ? 'Sign in'
+                : mode === 'forgot'
+                ? 'Send Password Reset Email'
+                : 'Create Student Account'}
+            </span>
           </button>
+
+          {mode === 'forgot' && (
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setError(null);
+                setInfo(null);
+              }}
+              className="mt-2 block w-full text-center text-xs font-semibold text-[#6D4AE0] hover:underline"
+            >
+              Back to Sign in
+            </button>
+          )}
         </form>
       </div>
     </div>

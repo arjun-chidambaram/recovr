@@ -98,7 +98,9 @@ const VISION_RESPONSE_SCHEMA = {
       ],
     },
     colour: { type: 'string' },
+    secondary_colour: { type: ['string', 'null'] },
     shape: { type: 'string' },
+    material: { type: ['string', 'null'] },
     brand: { type: ['string', 'null'] },
     distinguishing_features: {
       type: 'array',
@@ -399,7 +401,9 @@ export async function runVisionDetective(
       const parsed = JSON.parse(rawText) as {
         category: string;
         colour: string;
+        secondary_colour?: string | null;
         shape: string;
+        material?: string | null;
         brand: string | null;
         distinguishing_features: string[];
         confidence: number;
@@ -411,7 +415,9 @@ export async function runVisionDetective(
       const analysis: VisionAnalysis = {
         category: String(parsed.category || 'other').toLowerCase(),
         colour: String(parsed.colour || 'unknown'),
+        secondary_colour: parsed.secondary_colour ? String(parsed.secondary_colour) : null,
         shape: String(parsed.shape || 'unknown'),
+        material: parsed.material ? String(parsed.material) : null,
         brand: parsed.brand ? String(parsed.brand) : null,
         distinguishing_features: Array.isArray(parsed.distinguishing_features)
           ? parsed.distinguishing_features.map((f) => String(f)).slice(0, 8)

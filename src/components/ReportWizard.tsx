@@ -367,12 +367,21 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
                     </div>
                     <div className="flex justify-between gap-2">
                       <dt className="text-slate-600">Colour</dt>
-                      <dd className="font-semibold text-slate-900">{analysis.colour}</dd>
+                      <dd className="font-semibold text-slate-900">
+                        {analysis.colour}
+                        {analysis.secondary_colour ? ` / ${analysis.secondary_colour}` : ''}
+                      </dd>
                     </div>
                     <div className="flex justify-between gap-2">
                       <dt className="text-slate-600">Shape</dt>
                       <dd className="font-semibold text-slate-900">{analysis.shape}</dd>
                     </div>
+                    {analysis.material && (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-600">Material</dt>
+                        <dd className="font-semibold text-slate-900">{analysis.material}</dd>
+                      </div>
+                    )}
                     <div className="flex justify-between gap-2">
                       <dt className="text-slate-600">Brand</dt>
                       <dd className="font-semibold text-slate-900">{analysis.brand || 'Not legible'}</dd>
@@ -409,6 +418,11 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
               <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600">
                 Agent Orchestration Trace
               </h2>
+              {pipelineResult.traceId && (
+                <p className="mt-1 font-mono text-[11px] text-slate-500">
+                  Trace ID: {pipelineResult.traceId}
+                </p>
+              )}
               <ul className="mt-3 space-y-2 text-sm text-slate-700">
                 {pipelineResult.steps.map((s, idx) => (
                   <li key={idx} className="flex items-start gap-2">
@@ -592,7 +606,11 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
                   onChange={handleFileChange}
                   className="mx-auto block w-full max-w-xs text-xs text-slate-700 file:mr-3 file:rounded-xl file:border-0 file:bg-[#EDE7FF] file:px-3 file:py-2 file:text-xs file:font-semibold file:text-[#4C1D95]"
                 />
-                {imageError && <p className="mt-2 text-xs font-medium text-rose-700">{imageError}</p>}
+                {imageError && (
+                  <p role="alert" className="mt-2 text-xs font-medium text-rose-700">
+                    {imageError}
+                  </p>
+                )}
                 {preparedImage ? (
                   <div className="mt-4 flex flex-col items-center gap-2">
                     <img

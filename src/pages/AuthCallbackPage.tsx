@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Loader2, Mail, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, KeyRound, Loader2, Mail, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
+  completePasswordReset,
   processAuthCallback,
   resendSignupConfirmation,
   type ClassifiedVerificationError,
@@ -18,7 +19,11 @@ export function AuthCallbackPage() {
   navigateRef.current = navigate;
   refreshProfileRef.current = refreshProfile;
 
-  const [status, setStatus] = useState<'verifying' | 'verified' | 'error'>('verifying');
+  const [status, setStatus] = useState<'verifying' | 'verified' | 'recovery' | 'error'>('verifying');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [recoverySubmitting, setRecoverySubmitting] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [verificationError, setVerificationError] =
     useState<ClassifiedVerificationError | null>(null);
   const [resendEmail, setResendEmail] = useState('');
@@ -61,6 +66,10 @@ export function AuthCallbackPage() {
       if (result.status === 'verified') {
         await refreshProfileRef.current();
         if (cancelled) return;
+        if (result.flowType === 'recovery') {
+          setStatus('recovery');
+          return;
+        }
         setStatus('verified');
         redirectTimer = window.setTimeout(() => {
           navigateRef.current('/dashboard?verified=1', { replace: true });
@@ -94,6 +103,27 @@ export function AuthCallbackPage() {
     setResending(false);
   };
 
+  const handlePasswordResetSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoveryError(null);
+    if (newPassword !== confirmPassword) {
+      setRecoveryError('Passwords do not match.');
+      return;
+    }
+    setRecoverySubmitting(true);
+    const res = await completePasswordReset(newPassword);
+    if (res.ok) {
+      await refreshProfileRef.current();
+      setStatus('verified');
+      window.setTimeout(() => {
+        navigateRef.current('/dashboard?verified=1', { replace: true });
+      }, 400);
+    } else {
+      setRecoveryError(res.message);
+    }
+    setRecoverySubmitting(false);
+  };
+
   if (status === 'verifying') {
     return (
       <div
@@ -108,6 +138,73 @@ export function AuthCallbackPage() {
         <p className="mt-2 text-sm text-slate-600">
           Verifying your campus verification token and establishing your session cleanly.
         </p>
+      </div>
+    );
+  }
+
+  if (status === 'recovery') {
+    return (
+      <div className="mx-auto max-w-md">
+        <div className="recovr-card p-6 sm:p-8">
+          <div className="text-center">
+            <KeyRound className="mx-auto h-9 w-9 text-[#6D4AE0]" aria-hidden="true" />
+            <h1 className="mt-3 font-display text-2xl font-bold text-slate-900">
+              Set New <span className="text-[#7C4DFF]">Password</span>
+            </h1>
+            <p className="mt-1 text-sm text-slate-600">
+              Your recovery link is verified. Choose a new password to finish restoring your session.
+            </p>
+          </div>
+
+          {recoveryError && (
+            <div role="alert" className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+              {recoveryError}
+            </div>
+          )}
+
+          <form onSubmit={handlePasswordResetSubmit} className="mt-5 space-y-4">
+            <div>
+              <label htmlFor="recovery-new-password" className="block text-sm font-semibold text-slate-800">
+                New Password
+              </label>
+              <input
+                id="recovery-new-password"
+                type="password"
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-[#DDD2FA] bg-white px-3.5 py-2.5 text-sm text-slate-900"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="recovery-confirm-password" className="block text-sm font-semibold text-slate-800">
+                Confirm New Password
+              </label>
+              <input
+                id="recovery-confirm-password"
+                type="password"
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-[#DDD2FA] bg-white px-3.5 py-2.5 text-sm text-slate-900"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={recoverySubmitting}
+              className="recovr-btn-primary flex w-full items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold disabled:opacity-60"
+            >
+              {recoverySubmitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              <span>{recoverySubmitting ? 'Updating password...' : 'Update Password'}</span>
+            </button>
+          </form>
+        </div>
       </div>
     );
   }

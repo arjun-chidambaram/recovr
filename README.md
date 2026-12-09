@@ -32,11 +32,11 @@ flowchart LR
 
 | Agent / Module | Path | Input -> Output Contract | Responsibility | Failure Handling |
 | --- | --- | --- | --- | --- |
-| **1. Vision Detective** | `supabase/functions/_shared/agents/visionDetective.ts` | `VisionDetectiveInput` -> `VisionDetectiveOutput` | Validates MIME/magic bytes & <=5 MB size, computes SHA-256 cache lookup, calls `gemini-4-hydrogen` (`v1beta/interactions`), flags `<0.60` confidence | Up to 3 exponential-backoff retries on HTTP 429/5xx + 90s request timeout (`AbortController`); logs failure to `agent_logs` |
-| **2. Matching Detective** | `supabase/functions/_shared/agents/matchingDetective.ts` | `(sourceType, MatchableItem, counterparts[])` -> `MatchCandidateResult[]` | Deterministic 6-factor scoring (sum = 100), filters `<50`, separates `is_demo` & same-user items | Missing `ai_analysis` degrades safely to text/category/location/time |
+| **1. Vision Detective** | `supabase/functions/_shared/agents/visionDetective.ts` | `VisionDetectiveInput` -> `VisionDetectiveOutput` | Validates MIME/magic bytes & <=5 MB size, computes SHA-256 cache lookup, calls `gemini-4-hydrogen` (`v1beta/interactions`) extracting category, colour, secondary colour, shape, material, brand, and features, and flags `<0.60` confidence | Bounded retries with exponential backoff + jitter on HTTP 429/5xx, automatic failover to `gemini-3.5-flash-lite` & `gemini-4-argon`, 45s per-request timeouts (`AbortController`), API-key scrubbing, logs diagnostics cleanly |
+| **2. Matching Detective** | `supabase/functions/_shared/agents/matchingDetective.ts` | `(sourceType, MatchableItem, counterparts[])` -> `MatchCandidateResult[]` | Deterministic 6-factor scoring (sum = 100), filters `<50`, separates `is_demo` & same-user items | When Vision is pending (`ai_analysis: null`), degrades cleanly to metadata/category/location/time without fabricating AI fields |
 | **3. Ownership Verification Detective** | `supabase/functions/_shared/agents/verificationDetective.ts` | `(questions[], expectedClues[], submittedAnswers[], previousAttemptCount)` -> `AnswerCheckResult` | Generates 3 questions from clue categories/hints only; checks normalized `>=80%` token overlap server-side | Enforces 3-attempt cap; 2/3 escalates to admin; `0-1/3` rejects for retry |
 | **4. Recovery Coordinator** | `supabase/functions/_shared/agents/recoveryCoordinator.ts` | `(CoordinatorDbClient, status/claim event)` -> persisted rows | Inserts `notifications`, `audit_logs`, and `agent_logs`; coordinates handoff transitions (`successfully_returned`) | Server role & claim-participant authorization checked via `claimHandlers.ts` before execution |
-| **Orchestrator & Claim Handlers** | `supabase/functions/_shared/orchestrator.ts`, `supabase/functions/_shared/claimHandlers.ts` | Edge Function pipelines (`process-report`, `manage-claim`) | Passes real outputs between agents, filters counterparts in PostgreSQL, updates item/claim/match state atomically | Halts matching if Vision Detective fails; logs step-by-step telemetry |
+| **Orchestrator & Claim Handlers** | `supabase/functions/_shared/orchestrator.ts`, `supabase/functions/_shared/claimHandlers.ts` | Edge Function pipelines (`process-report`, `manage-claim`) | Correlates all four agents with a `trace_id`, passes real outputs between agents, filters counterparts in PostgreSQL, updates state atomically | Allows reports to save cleanly as **AI Analysis Pending** (`aiPending: true`) during Gemini outages with in-place & Dashboard retry |
 
 ---
 
@@ -44,7 +44,7 @@ flowchart LR
 
 - **Frontend**: React 18, TypeScript, Vite 7, Tailwind CSS 3.4, `lucide-react`, `react-router-dom` (with `React.lazy()` route code-splitting for secondary pages).
 - **Backend & Persistence**: Supabase (`Auth`, `PostgreSQL`, private `Storage`, `Deno` Edge Functions).
-- **Google Services**: Gemini API (`gemini-4-hydrogen` via `https://generativelanguage.googleapis.com/v1beta/interactions` with `thinking_level: 'low'` and structured JSON Schema output).
+- **Google Services**: Gemini API (`gemini-4-hydrogen` primary with `gemini-3.5-flash-lite` and `gemini-4-argon` verified fallbacks via `https://generativelanguage.googleapis.com/v1beta/interactions` with `thinking_level: 'low'` and structured JSON Schema output).
 - **Hosting**: Vercel (`recovr-iota.vercel.app`) with SPA rewrites and client-side build environment injection (`VITE_*` only).
 - **Quality & Verification**: TypeScript (`tsc --noEmit`), ESLint 9, Vitest 3 (unit + live Supabase RLS/column-security integration tests), Playwright + `@axe-core/playwright` (WCAG 2.2 AA).
 
@@ -62,6 +62,9 @@ Versioned additive migrations live in `supabase/migrations/`:
    - `BEFORE UPDATE` trigger `protect_item_system_columns()` blocks non-admin authenticated owners from directly mutating `status`, `ai_analysis`, `ai_confidence`, `image_sha256`, `is_demo`, or `user_id` via PostgREST.
    - Revokes `anon` direct `SELECT` on `user_id` in `lost_items` / `found_items` via column-level grants while keeping `public_lost_items` and `public_found_items` (`false as is_own`) readable without exposing reporter identifiers.
    - Composite indexes (`idx_lost_items_demo_status_created`, `idx_found_items_demo_status_created`, `idx_agent_logs_rate_limit`).
+6. `0006_rls_initplan_and_indexes.sql`:
+   - Wraps `auth.uid()` calls in `(select auth.uid())` across all 19 RLS policies (`ALTER POLICY`) to eliminate per-row re-evaluation overhead.
+   - Adds explicit client deny policy (`image_analysis_cache_no_client_access`) on `image_analysis_cache` and covering indexes on foreign keys (`notifications(related_claim_id)`, `notifications(related_match_id)`, `recovery_records(coordinator_id)`).
 
 ---
 
@@ -104,8 +107,12 @@ Provide these in `.env.local` for local dev/testing (never commit `.env.local` o
    ```sh
    supabase secrets set GEMINI_API_KEY=your-gemini-api-key
    ```
-4. **Apply SQL migrations**: Run `supabase/migrations/0001` through `0005` in order. (For instant hackathon demos, keep email confirmation disabled in **Supabase Dashboard -> Authentication -> Providers -> Email**.)
-5. **Run verification commands**:
+4. **Apply SQL migrations**: Run `supabase/migrations/0001` through `0006` in order.
+5. **Configure Supabase Authentication (Dashboard)**:
+   - Under **Authentication → URL Configuration**: set **Site URL** to `https://recovr-iota.vercel.app` and add `https://recovr-iota.vercel.app/**` + `http://localhost:5173/**` to **Redirect URLs** so email verification (`/auth/callback`) and password recovery links route cleanly.
+   - Under **Authentication → Emails / SMTP**: configure a custom SMTP provider (built-in `noreply@mail.app.supabase.io` is rate-limited to ~2 emails/hr).
+   - Enable **Leaked Password Protection** (HaveIBeenPwned) under Authentication Password Security if available on your plan.
+6. **Run verification commands**:
    ```sh
    npm run typecheck
    npm run lint
@@ -141,5 +148,6 @@ Provide these in `.env.local` for local dev/testing (never commit `.env.local` o
 ## 10. Known Limitations
 
 - Visual matching compares Gemini-extracted structured attributes rather than raw visual vector embeddings.
-- Free-tier Gemini API rate limits (HTTP 429) trigger up to 3 exponential-backoff retries; sustained quota exhaustion asks the user to retry AI analysis from the saved report or Dashboard.
-- Notifications are stored and displayed in-app with read/unread state rather than external SMTP email or push notifications.
+- Sustained Gemini rate limits (HTTP 429) or provider outages (503) fall back across verified Gemini models and save reports with `AI Analysis Pending` and in-place/Dashboard retry instead of blocking submission.
+- Supabase's built-in emailer (`noreply@mail.app.supabase.io`) is free-tier rate-limited (~2/hr); production self-serve email verification requires configuring Custom SMTP and production Redirect URLs in the Supabase Dashboard.
+- Claim/recovery notifications are persisted in PostgreSQL (`notifications` table) with in-app read/unread state rather than external push notifications.

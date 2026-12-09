@@ -12,7 +12,9 @@ export type ItemCategory =
 export interface VisionAnalysis {
   category: string;
   colour: string;
+  secondary_colour?: string | null;
   shape: string;
+  material?: string | null;
   brand: string | null;
   distinguishing_features: string[];
   confidence: number;

@@ -50,6 +50,7 @@ export interface OrchestratorReportInput {
 }
 
 export interface OrchestratorReportResult {
+  traceId: string;
   aiPending: boolean;
   aiError?: string;
   aiErrorCode?: string;
@@ -65,6 +66,7 @@ export async function orchestrateReportPipeline(
 ): Promise<OrchestratorReportResult> {
   const steps: string[] = [];
   const startAll = Date.now();
+  const traceId = crypto.randomUUID();
   const allowPendingFallback = deps.allowPendingFallback ?? true;
 
   await deps.db.insertAgentLog({
@@ -74,6 +76,7 @@ export async function orchestrateReportPipeline(
     user_id: input.userId,
     related_entity_type: `${input.reportType}_item`,
     related_entity_id: input.item.id,
+    metadata: { trace_id: traceId },
     is_demo: input.item.is_demo,
   });
 
@@ -114,6 +117,7 @@ export async function orchestrateReportPipeline(
       related_entity_id: input.item.id,
       duration_ms: Date.now() - tVision,
       metadata: {
+        trace_id: traceId,
         model: vision.modelName,
         confidence: vision.analysis.confidence,
         needs_clearer_photo: vision.analysis.needs_clearer_photo,
@@ -141,11 +145,12 @@ export async function orchestrateReportPipeline(
       duration_ms: Date.now() - tVision,
       metadata: diagnostics
         ? {
+            trace_id: traceId,
             error_code: transient?.errorCode,
             models_attempted: diagnostics.modelsAttempted,
             statuses: diagnostics.statuses,
           }
-        : undefined,
+        : { trace_id: traceId },
       error_message: safeErrMsg,
       is_demo: input.item.is_demo,
     });
@@ -225,6 +230,7 @@ export async function orchestrateReportPipeline(
     related_entity_id: input.item.id,
     duration_ms: Date.now() - tMatch,
     metadata: {
+      trace_id: traceId,
       evaluated_count: counterparts.length,
       matches_found: savedMatches.length,
       used_ai_visuals: Boolean(vision),
@@ -242,7 +248,7 @@ export async function orchestrateReportPipeline(
     user_id: input.userId,
     related_entity_type: `${input.reportType}_item`,
     related_entity_id: input.item.id,
-    metadata: { notifications_sent: savedMatches.filter((m) => m.created).length * 2 },
+    metadata: { trace_id: traceId, notifications_sent: savedMatches.filter((m) => m.created).length * 2 },
     is_demo: input.item.is_demo,
   });
 
@@ -254,11 +260,12 @@ export async function orchestrateReportPipeline(
     related_entity_type: `${input.reportType}_item`,
     related_entity_id: input.item.id,
     duration_ms: Date.now() - startAll,
-    metadata: { ai_pending: aiPending, steps },
+    metadata: { trace_id: traceId, ai_pending: aiPending, steps },
     is_demo: input.item.is_demo,
   });
 
   return {
+    traceId,
     aiPending,
     aiError,
     aiErrorCode,

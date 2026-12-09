@@ -105,4 +105,36 @@ describe('Matching Detective', () => {
     expect(candidates).toHaveLength(1);
     expect(candidates[0].found_item_id).toBe('found-1');
   });
+
+  it('sorts multiple matches descending and uses secondary_colour + material within weight bounds', () => {
+    const exactVisual: MatchableItem = {
+      ...matchingFound,
+      id: 'found-exact-mat',
+      ai_analysis: {
+        ...matchingFound.ai_analysis,
+        secondary_colour: 'silver',
+        material: 'stainless steel',
+      },
+    };
+    const lostWithMat: MatchableItem = {
+      ...baseLost,
+      ai_analysis: {
+        ...baseLost.ai_analysis,
+        secondary_colour: 'silver',
+        material: 'stainless steel',
+      },
+    };
+    const weakerLocation: MatchableItem = {
+      ...matchingFound,
+      id: 'found-weaker-loc',
+      location: 'Student Union Cafeteria',
+      event_at: '2026-12-13T11:30:00.000Z',
+    };
+
+    const candidates = runMatchingDetective('lost', lostWithMat, [weakerLocation, exactVisual]);
+    expect(candidates).toHaveLength(2);
+    expect(candidates[0].found_item_id).toBe('found-exact-mat');
+    expect(candidates[0].score).toBeGreaterThan(candidates[1].score);
+    expect(candidates[0].breakdown.visual_attributes.score).toBeLessThanOrEqual(25);
+  });
 });

@@ -75,14 +75,14 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ error: 'Report must include an uploaded photograph before running Vision Detective.' }, 400);
     }
 
-    // Server-side AI rate limit: max 10 non-cached AI analyses per user per hour
+    // Server-side AI rate limit: max 10 successful non-cached AI analyses per user per hour
     const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     const { count: recentAiCount, error: rateErr } = await service
       .from('agent_logs')
       .select('id', { count: 'exact', head: true })
       .eq('user_id', user.id)
       .eq('agent_name', 'vision_detective')
-      .in('status', ['succeeded', 'failed'])
+      .eq('status', 'succeeded')
       .gte('created_at', oneHourAgo);
 
     if (rateErr) {

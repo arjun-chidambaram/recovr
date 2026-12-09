@@ -31,6 +31,7 @@ export type ProcessAuthCallbackResult =
   | {
       status: 'verified';
       method: 'pkce' | 'otp' | 'hash_session' | 'existing_session';
+      flowType?: string | null;
     }
   | {
       status: 'error';
@@ -66,6 +67,15 @@ export interface AuthClientLike {
     options?: { emailRedirectTo?: string };
   }) => Promise<{
     error: { message: string; code?: string; status?: number } | null;
+  }>;
+  resetPasswordForEmail?: (
+    email: string,
+    options?: { redirectTo?: string }
+  ) => Promise<{
+    error: { message: string; code?: string } | null;
+  }>;
+  updateUser?: (attributes: { password: string }) => Promise<{
+    error: { message: string; code?: string } | null;
   }>;
 }
 
@@ -216,7 +226,7 @@ export async function processAuthCallback(
   // avoid re-consuming single-use PKCE auth codes on mount/StrictMode re-renders.
   const { data: existingData } = await authClient.getSession();
   if (existingData.session) {
-    return { status: 'verified', method: 'existing_session' };
+    return { status: 'verified', method: 'existing_session', flowType: params.type };
   }
 
   if (params.code) {
@@ -227,7 +237,7 @@ export async function processAuthCallback(
         error: classifyVerificationError(error?.code, error?.message),
       };
     }
-    return { status: 'verified', method: 'pkce' };
+    return { status: 'verified', method: 'pkce', flowType: params.type };
   }
 
   if (params.tokenHash && params.type) {
@@ -244,7 +254,7 @@ export async function processAuthCallback(
         error: classifyVerificationError(error?.code, error?.message),
       };
     }
-    return { status: 'verified', method: 'otp' };
+    return { status: 'verified', method: 'otp', flowType: otpType };
   }
 
   if (params.accessToken && params.refreshToken) {
@@ -258,7 +268,7 @@ export async function processAuthCallback(
         error: classifyVerificationError(error?.code, error?.message),
       };
     }
-    return { status: 'verified', method: 'hash_session' };
+    return { status: 'verified', method: 'hash_session', flowType: params.type };
   }
 
   return {
@@ -307,5 +317,62 @@ export async function resendSignupConfirmation(
   return {
     ok: true,
     message: `Confirmation email request sent to ${trimmed}. Check your inbox and spam folder for the newest link.`,
+  };
+}
+
+export async function requestPasswordReset(
+  email: string,
+  origin?: string,
+  authClient: Pick<AuthClientLike, 'resetPasswordForEmail'> = supabase.auth as unknown as Pick<
+    AuthClientLike,
+    'resetPasswordForEmail'
+  >
+): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
+  const trimmed = email.trim();
+  if (!trimmed || !trimmed.includes('@')) {
+    return { ok: false, message: 'Enter a valid campus email address first.' };
+  }
+  if (!authClient.resetPasswordForEmail) {
+    return { ok: false, message: 'Password reset client is unavailable.' };
+  }
+
+  const { error } = await authClient.resetPasswordForEmail(trimmed, {
+    redirectTo: `${getAuthCallbackUrl(origin)}?type=recovery`,
+  });
+
+  if (error) {
+    const classified = classifyVerificationError(error.code, error.message);
+    return { ok: false, message: classified.message };
+  }
+
+  return {
+    ok: true,
+    message: `Password reset email requested for ${trimmed}. Open the link in your inbox to set a new password.`,
+  };
+}
+
+export async function completePasswordReset(
+  newPassword: string,
+  authClient: Pick<AuthClientLike, 'updateUser'> = supabase.auth as unknown as Pick<
+    AuthClientLike,
+    'updateUser'
+  >
+): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
+  if (newPassword.length < 6) {
+    return { ok: false, message: 'New password must be at least 6 characters long.' };
+  }
+  if (!authClient.updateUser) {
+    return { ok: false, message: 'Password update client is unavailable.' };
+  }
+
+  const { error } = await authClient.updateUser({ password: newPassword });
+  if (error) {
+    const classified = classifyVerificationError(error.code, error.message);
+    return { ok: false, message: classified.message };
+  }
+
+  return {
+    ok: true,
+    message: 'Password updated! Redirecting to your Detective Dashboard...',
   };
 }

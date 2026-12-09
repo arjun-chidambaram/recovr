@@ -80,14 +80,22 @@ export function scoreItemPair(
     differences.push(`Category mismatch: ${lostCat || lost.category} vs ${foundCat || found.category}`);
   }
 
-  // 2. Visual attributes from Gemini (colour, shape, brand = 25 pts)
-  const lostColour = tokenize(lost.ai_analysis?.colour);
-  const foundColour = tokenize(found.ai_analysis?.colour);
+  // 2. Visual attributes from Gemini (colour/secondary colour, shape/material, brand = 25 pts)
+  const lostColour = tokenize(
+    `${lost.ai_analysis?.colour ?? ''} ${lost.ai_analysis?.secondary_colour ?? ''}`
+  );
+  const foundColour = tokenize(
+    `${found.ai_analysis?.colour ?? ''} ${found.ai_analysis?.secondary_colour ?? ''}`
+  );
   const colourSim = overlapRecall(lostColour, foundColour);
   const colourPts = round2(colourSim * 11);
 
-  const lostShape = tokenize(lost.ai_analysis?.shape);
-  const foundShape = tokenize(found.ai_analysis?.shape);
+  const lostShape = tokenize(
+    `${lost.ai_analysis?.shape ?? ''} ${lost.ai_analysis?.material ?? ''}`
+  );
+  const foundShape = tokenize(
+    `${found.ai_analysis?.shape ?? ''} ${found.ai_analysis?.material ?? ''}`
+  );
   const shapeSim = overlapRecall(lostShape, foundShape);
   const shapePts = round2(shapeSim * 8);
 

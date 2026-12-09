@@ -3,6 +3,7 @@ import type { ClaimRecord, MatchCandidateResult, RecoveryRecord, VisionAnalysis 
 import type { AnswerCheckResult } from '../../supabase/functions/_shared/types';
 
 export interface ProcessReportResponse {
+  traceId?: string;
   aiPending?: boolean;
   aiError?: string | null;
   aiErrorCode?: string | null;

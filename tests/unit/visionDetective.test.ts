@@ -181,7 +181,9 @@ describe('Vision Detective', () => {
           output_text: JSON.stringify({
             category: 'electronics',
             colour: 'black',
+            secondary_colour: 'silver',
             shape: 'rectangular',
+            material: 'anodized aluminum',
             brand: null,
             distinguishing_features: ['blurry edge'],
             confidence: 0.42,
@@ -203,7 +205,37 @@ describe('Vision Detective', () => {
     );
 
     expect(out.modelName).toBe('gemini-4-hydrogen');
+    expect(out.analysis.secondary_colour).toBe('silver');
+    expect(out.analysis.material).toBe('anodized aluminum');
     expect(out.analysis.needs_clearer_photo).toBe(true);
     expect(out.analysis.warning).toContain('0.60');
+  });
+
+  it('rejects unsupported MIME types, empty files, and >5 MB payloads before calling Gemini', async () => {
+    const fetchMock = vi.fn();
+
+    await expect(
+      runVisionDetective(
+        { imageBytes: TINY_JPEG, mimeType: 'image/gif' },
+        { apiKey: 'test-key', fetchFn: fetchMock as unknown as typeof fetch }
+      )
+    ).rejects.toThrow(/Unsupported image format/i);
+
+    await expect(
+      runVisionDetective(
+        { imageBytes: new Uint8Array(0), mimeType: 'image/jpeg' },
+        { apiKey: 'test-key', fetchFn: fetchMock as unknown as typeof fetch }
+      )
+    ).rejects.toThrow(/empty/i);
+
+    const oversized = new Uint8Array(5 * 1024 * 1024 + 10);
+    await expect(
+      runVisionDetective(
+        { imageBytes: oversized, mimeType: 'image/jpeg' },
+        { apiKey: 'test-key', fetchFn: fetchMock as unknown as typeof fetch }
+      )
+    ).rejects.toThrow(/5 MB/i);
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

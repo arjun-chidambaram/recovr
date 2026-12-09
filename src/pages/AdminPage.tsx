@@ -56,7 +56,11 @@ export function AdminPage() {
         <ShieldAlert className="mx-auto mb-3 h-10 w-10 text-rose-600" aria-hidden="true" />
         <h1 className="font-display text-2xl font-bold text-slate-900">Administrator Access Only</h1>
         <p className="mt-2 text-sm text-slate-600">
-          Administrator roles live in a tamper-proof server table (`user_roles`).
+          Administrator roles live in a tamper-proof server table (
+          <code className="rounded bg-[#F8F5FF] px-1.5 py-0.5 text-xs font-semibold text-[#4C1D95]">
+            user_roles
+          </code>
+          ).
         </p>
       </div>
     );

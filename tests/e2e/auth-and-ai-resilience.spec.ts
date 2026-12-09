@@ -248,4 +248,87 @@ test.describe('Email Verification & Gemini 503 Resilience Flows', () => {
       }
     }
   });
+
+  test('Forgot password flow and client-side invalid/oversized image validation work cleanly', async ({
+    page,
+  }) => {
+    await page.route('**/auth/v1/recover**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+    });
+
+    await page.goto('/auth');
+    await page.getByRole('button', { name: /Forgot password\?/i }).click();
+    await page.locator('#auth-email').fill('student@campus.edu');
+    await page.getByRole('button', { name: /Send Password Reset Email/i }).click();
+    await expect(
+      page.getByText(/Password reset email requested for student@campus\.edu/i)
+    ).toBeVisible();
+
+    // Recovery callback renders password update form
+    const fakeJwtHeader = Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url');
+    const fakeJwtPayload = Buffer.from(
+      JSON.stringify({
+        sub: '00000000-0000-0000-0000-000000000777',
+        email: 'verified@campus.edu',
+        role: 'authenticated',
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      })
+    ).toString('base64url');
+    const fakeJwt = `${fakeJwtHeader}.${fakeJwtPayload}.mock-sig`;
+
+    await page.route('**/auth/v1/verify**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          access_token: fakeJwt,
+          token_type: 'bearer',
+          expires_in: 3600,
+          refresh_token: 'mock-refresh',
+          user: {
+            id: '00000000-0000-0000-0000-000000000777',
+            email: 'verified@campus.edu',
+            user_metadata: { full_name: 'Verified Student' },
+          },
+        }),
+      });
+    });
+    await page.route('**/auth/v1/user**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: '00000000-0000-0000-0000-000000000777',
+          email: 'verified@campus.edu',
+          user_metadata: { full_name: 'Verified Student' },
+        }),
+      });
+    });
+    await page.route('**/rest/v1/**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    });
+
+    await page.goto('/auth/callback?token_hash=rec-hash-123&type=recovery');
+    await expect(page.getByRole('heading', { name: /Set New Password/i })).toBeVisible();
+    await page.locator('#recovery-new-password').fill('UpdatedPass2026!');
+    await page.locator('#recovery-confirm-password').fill('UpdatedPass2026!');
+    await page.getByRole('button', { name: /Update Password/i }).click();
+    await page.waitForURL(/\/dashboard/, { timeout: 15_000 });
+
+    // Invalid and oversized image check on /report/lost
+    await page.goto('/report/lost');
+    await page.locator('#item-photo').setInputFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('not an image'),
+    });
+    await expect(page.getByText(/Unsupported file type/i)).toBeVisible();
+
+    await page.locator('#item-photo').setInputFiles({
+      name: 'huge.png',
+      mimeType: 'image/png',
+      buffer: Buffer.alloc(5 * 1024 * 1024 + 128, 0),
+    });
+    await expect(page.getByText(/exceeds the 5 MB/i)).toBeVisible();
+  });
 });
