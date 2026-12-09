@@ -3,11 +3,14 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Loader2, Lock, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { fetchMatchesList } from '../lib/queries';
-import type { MatchRecord } from '../types/database';
+import { CAMPUSES, getCampusLabel, type MatchRecord } from '../types/database';
 
 export function MatchesPage() {
   const { user } = useAuth();
   const [matches, setMatches] = useState<MatchRecord[]>([]);
+  const [confidenceFilter, setConfidenceFilter] = useState<'all' | 'high' | 'medium'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'claimed' | 'resolved'>('all');
+  const [campusFilter, setCampusFilter] = useState<string>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,6 +50,13 @@ export function MatchesPage() {
     );
   }
 
+  const filteredMatches = matches.filter((m) => {
+    if (confidenceFilter !== 'all' && m.confidence_label !== confidenceFilter) return false;
+    if (statusFilter !== 'all' && m.status !== statusFilter) return false;
+    if (campusFilter !== 'all' && (m.campus_id ?? 'main-campus') !== campusFilter) return false;
+    return true;
+  });
+
   return (
     <div className="space-y-6">
       <div>
@@ -57,6 +67,62 @@ export function MatchesPage() {
           Showing matches with a deterministic match score of 50 or higher (High 75+, Medium 50–74).
         </p>
       </div>
+
+      {!loading && !error && matches.length > 0 && (
+        <div className="recovr-card grid gap-3 p-4 sm:grid-cols-3">
+          <div>
+            <label htmlFor="match-confidence-filter" className="block text-xs font-semibold text-slate-700">
+              Confidence band
+            </label>
+            <select
+              id="match-confidence-filter"
+              value={confidenceFilter}
+              onChange={(e) => setConfidenceFilter(e.target.value as 'all' | 'high' | 'medium')}
+              className="mt-1 w-full rounded-xl border border-[#DDD2FA] bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              <option value="all">All scores (50+)</option>
+              <option value="high">High (75+)</option>
+              <option value="medium">Medium (50–74)</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="match-status-filter" className="block text-xs font-semibold text-slate-700">
+              Match status
+            </label>
+            <select
+              id="match-status-filter"
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as 'all' | 'pending' | 'claimed' | 'resolved')
+              }
+              className="mt-1 w-full rounded-xl border border-[#DDD2FA] bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              <option value="all">All statuses</option>
+              <option value="pending">Pending claim</option>
+              <option value="claimed">Claimed</option>
+              <option value="resolved">Resolved</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="match-campus-filter" className="block text-xs font-semibold text-slate-700">
+              Campus zone
+            </label>
+            <select
+              id="match-campus-filter"
+              value={campusFilter}
+              onChange={(e) => setCampusFilter(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-[#DDD2FA] bg-white px-3 py-2 text-sm text-slate-900"
+            >
+              <option value="all">All campuses</option>
+              {CAMPUSES.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
 
       {loading && (
         <div className="recovr-card flex items-center justify-center gap-2 p-10 text-sm text-slate-600">
@@ -71,18 +137,22 @@ export function MatchesPage() {
         </div>
       )}
 
-      {!loading && !error && matches.length === 0 && (
+      {!loading && !error && filteredMatches.length === 0 && (
         <div className="recovr-card p-10 text-center">
           <Sparkles className="mx-auto h-8 w-8 text-[#7C4DFF]" aria-hidden="true" />
-          <h2 className="mt-3 font-display text-lg font-bold text-slate-900">No matches yet</h2>
+          <h2 className="mt-3 font-display text-lg font-bold text-slate-900">
+            {matches.length === 0 ? 'No matches yet' : 'No matches match these filters'}
+          </h2>
           <p className="mt-1 text-sm text-slate-600">
-            Submit a lost or found report with a clear photo to trigger Vision &amp; Matching Detectives.
+            {matches.length === 0
+              ? 'Submit a lost or found report with a clear photo to trigger Vision & Matching Detectives.'
+              : 'Reset one of the filters above to inspect other matches.'}
           </p>
         </div>
       )}
 
       <div className="grid gap-4">
-        {matches.map((m) => (
+        {filteredMatches.map((m) => (
           <div
             key={m.id}
             className="recovr-card flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6"
@@ -104,6 +174,14 @@ export function MatchesPage() {
                 <span className="rounded-full border border-[#ECE6FB] px-2.5 py-0.5 text-xs font-medium text-slate-600">
                   {m.status}
                 </span>
+                <span className="rounded-full border border-[#ECE6FB] bg-[#F8F5FF] px-2.5 py-0.5 text-xs font-medium text-[#4C1D95]">
+                  {getCampusLabel(m.campus_id)}
+                </span>
+                {m.clarification && (
+                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+                    Clarification Suggested
+                  </span>
+                )}
                 {m.is_demo && (
                   <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-bold text-amber-900">
                     DEMO DATA

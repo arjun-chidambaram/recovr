@@ -483,4 +483,153 @@ describe('claimHandlers lifecycle, admin review, retry, and authorization', () =
     );
     expect(badDismiss.status).toBe(403);
   });
+
+  it('propagates unified case_trace_id across all agents and logs borderline match clarifications', async () => {
+    const { db, agentLogs } = createMemoryDb();
+    let capturedTraceId = '';
+
+    const result = await orchestrateReportPipeline(
+      {
+        reportType: 'lost',
+        item: {
+          id: 'lost-trace-1',
+          user_id: 'user-a',
+          campus_id: 'engineering-quad',
+          title: 'Black Hydro Flask',
+          description: 'Matte black insulated flask lost near Physics Wing',
+          category: 'bottles',
+          location: 'Engineering Atrium',
+          event_at: new Date().toISOString(),
+          ai_analysis: null,
+          is_demo: false,
+        },
+        imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6]),
+        mimeType: 'image/png',
+        userId: 'user-a',
+      },
+      {
+        geminiApiKey: 'test-key',
+        db,
+        cache: {
+          async getBySha256() {
+            return {
+              model_name: 'gemini-4-hydrogen',
+              analysis: {
+                category: 'bottles',
+                colour: 'black',
+                shape: 'cylindrical',
+                brand: 'Hydro Flask',
+                distinguishing_features: ['rubber boot'],
+                confidence: 0.9,
+                needs_clearer_photo: false,
+              },
+            };
+          },
+          async save() {},
+        },
+        async fetchCounterparts() {
+          return [
+            {
+              id: 'found-borderline',
+              user_id: 'user-b',
+              campus_id: 'engineering-quad',
+              title: 'Black Hydro Flask Bottle',
+              description: 'Black insulated flask found near Engineering Atrium lobby',
+              category: 'bottles',
+              location: 'Engineering Atrium Lobby',
+              event_at: new Date().toISOString(),
+              ai_analysis: {
+                category: 'bottles',
+                colour: 'black',
+                shape: 'cylindrical',
+                brand: 'Yeti',
+                distinguishing_features: ['black lid'],
+                confidence: 0.85,
+                needs_clearer_photo: false,
+              },
+              is_demo: false,
+            },
+          ];
+        },
+        async saveVisionResult() {},
+        async upsertMatch(candidate) {
+          capturedTraceId = candidate.case_trace_id ?? '';
+          return { id: 'match-trace-1', created: true };
+        },
+        async markItemMatched() {},
+      }
+    );
+
+    expect(result.traceId).toBeTruthy();
+    expect(capturedTraceId).toBe(result.traceId);
+    expect(agentLogs.every((l) => l.case_trace_id === result.traceId)).toBe(true);
+    expect(result.matches[0]?.clarification?.trigger).toBeDefined();
+    expect(agentLogs.some((l) => l.action === 'clarify_borderline_match')).toBe(true);
+
+    // Continue trace through startClaimAction -> submitVerificationAction -> updateRecoveryAction
+    const traceMatch = {
+      id: 'match-trace-1',
+      lost_item_id: 'lost-trace-1',
+      found_item_id: 'found-borderline',
+      case_trace_id: result.traceId,
+      is_demo: false,
+    };
+    const storedClaims: ClaimRow[] = [];
+    const traceRepo: ClaimRepository = {
+      ...createFakeRepo().repo,
+      async getMatchById() {
+        return traceMatch;
+      },
+      async getLostItemById() {
+        return { id: 'lost-trace-1', user_id: 'user-a', title: 'Black Hydro Flask', category: 'bottles' };
+      },
+      async getFoundItemById() {
+        return { id: 'found-borderline', user_id: 'user-b', title: 'Dark Water Bottle', category: 'bottles' };
+      },
+      async findExistingClaim() {
+        return null;
+      },
+      async createClaim(input) {
+        const created: ClaimRow = {
+          id: 'claim-trace-1',
+          ...input,
+          attempt_count: 0,
+          last_score: null,
+          approved_at: null,
+        };
+        storedClaims.push(created);
+        return { claim: created };
+      },
+      async getClaimById(id) {
+        return storedClaims.find((c) => c.id === id) ?? null;
+      },
+      async updateClaim(id, patch) {
+        const idx = storedClaims.findIndex((c) => c.id === id);
+        if (idx >= 0) storedClaims[idx] = { ...storedClaims[idx], ...patch };
+        return storedClaims[idx] ?? null;
+      },
+    };
+
+    const started = await startClaimAction(traceRepo, db, { id: 'user-a', isAdmin: false }, 'match-trace-1');
+    expect((started.body.claim as ClaimRow).case_trace_id).toBe(result.traceId);
+
+    await submitVerificationAction(
+      traceRepo,
+      db,
+      { id: 'user-a', isAdmin: false },
+      'claim-trace-1',
+      ['NASA Apollo sticker', 'Black paracord strap', 'Small dent near rim']
+    );
+    await updateRecoveryAction(
+      traceRepo,
+      db,
+      { id: 'user-a', isAdmin: false },
+      'claim-trace-1',
+      'successfully_returned',
+      'Science Library Desk'
+    );
+
+    const endToEndLogs = agentLogs.filter((l) => l.case_trace_id === result.traceId);
+    expect(endToEndLogs.length).toBeGreaterThanOrEqual(7);
+  });
 });

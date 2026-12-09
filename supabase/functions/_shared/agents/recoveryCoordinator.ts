@@ -26,6 +26,7 @@ export interface AgentLogPayload {
     | 'recovery_coordinator';
   action: string;
   status: 'started' | 'succeeded' | 'failed' | 'cached' | 'skipped';
+  case_trace_id?: string | null;
   user_id?: string | null;
   related_entity_type?: string | null;
   related_entity_id?: string | null;

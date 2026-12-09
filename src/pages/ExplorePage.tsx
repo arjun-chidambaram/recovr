@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { getSignedPhotoUrls } from '../lib/api';
 import { EXPLORE_PAGE_SIZE, fetchPublicCatalogPage } from '../lib/queries';
 import { isSupabaseConfigured } from '../lib/supabase';
-import { ITEM_CATEGORIES, type PublicItem } from '../types/database';
+import { CAMPUSES, ITEM_CATEGORIES, getCampusLabel, type PublicItem } from '../types/database';
 
 export function ExplorePage() {
   const { user } = useAuth();
@@ -14,6 +14,7 @@ export function ExplorePage() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [campusFilter, setCampusFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const [items, setItems] = useState<PublicItem[]>([]);
@@ -44,6 +45,7 @@ export function ExplorePage() {
           isDemo: dataMode === 'demo',
           search: debouncedSearch,
           category: categoryFilter,
+          campusId: campusFilter,
           page,
           pageSize: EXPLORE_PAGE_SIZE,
         });
@@ -72,7 +74,7 @@ export function ExplorePage() {
     return () => {
       active = false;
     };
-  }, [tab, dataMode, debouncedSearch, categoryFilter, page, user]);
+  }, [tab, dataMode, debouncedSearch, categoryFilter, campusFilter, page, user]);
 
   const totalPages = Math.max(1, Math.ceil(totalCount / EXPLORE_PAGE_SIZE));
   const rangeStart = totalCount === 0 ? 0 : (page - 1) * EXPLORE_PAGE_SIZE + 1;
@@ -152,7 +154,7 @@ export function ExplorePage() {
       </div>
 
       {/* Filters */}
-      <div className="recovr-card grid gap-4 p-4 sm:grid-cols-3">
+      <div className="recovr-card grid gap-4 p-4 sm:grid-cols-4">
         <div className="sm:col-span-2">
           <label htmlFor="explore-search" className="block text-xs font-semibold text-slate-700">
             Search items, brands, or campus buildings
@@ -188,6 +190,28 @@ export function ExplorePage() {
           >
             <option value="all">All categories</option>
             {ITEM_CATEGORIES.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="explore-campus" className="block text-xs font-semibold text-slate-700">
+            Filter by campus
+          </label>
+          <select
+            id="explore-campus"
+            value={campusFilter}
+            onChange={(e) => {
+              setCampusFilter(e.target.value);
+              setPage(1);
+            }}
+            className="mt-1 w-full rounded-xl border border-[#DDD2FA] bg-white px-3 py-2 text-sm text-slate-900"
+          >
+            <option value="all">All campuses ({getCampusLabel('all').split(' ')[0]}+)</option>
+            {CAMPUSES.map((c) => (
               <option key={c.value} value={c.value}>
                 {c.label}
               </option>

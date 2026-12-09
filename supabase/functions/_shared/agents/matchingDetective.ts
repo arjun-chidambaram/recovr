@@ -1,9 +1,11 @@
-import { MATCH_THRESHOLDS, MATCH_WEIGHTS } from '../config.ts';
+import { GEMINI_CONFIG, MATCH_THRESHOLDS, MATCH_WEIGHTS } from '../config.ts';
 import type {
   MatchBreakdown,
   MatchCandidateResult,
+  MatchClarification,
   MatchableItem,
 } from '../types.ts';
+import { cosineSimilarity } from './visionDetective.ts';
 
 const STOP_WORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'with',
@@ -128,8 +130,49 @@ export function scoreItemPair(
     differences.push(`Shape differs: ${lost.ai_analysis.shape} vs ${found.ai_analysis.shape}`);
   }
 
-  const visualScore = Math.min(MATCH_WEIGHTS.visual_attributes, round2(colourPts + shapePts + brandPts));
-  const visualReason = `Visual attributes (colour ${colourPts}/11, shape ${shapePts}/8, brand ${brandPts}/6).`;
+  const rawStructuredVisual = round2(colourPts + shapePts + brandPts);
+  const vectorSim =
+    typeof found.vector_similarity === 'number'
+      ? found.vector_similarity
+      : typeof lost.vector_similarity === 'number'
+      ? lost.vector_similarity
+      : lost.image_embedding && found.image_embedding
+      ? cosineSimilarity(lost.image_embedding, found.image_embedding)
+      : null;
+
+  let visualScore = Math.min(MATCH_WEIGHTS.visual_attributes, rawStructuredVisual);
+  let visualReason = `Visual attributes (colour ${colourPts}/11, shape ${shapePts}/8, brand ${brandPts}/6).`;
+  let visualEmbeddingBreakdown: MatchBreakdown['visual_embedding'] | undefined;
+
+  if (vectorSim !== null && Number.isFinite(vectorSim)) {
+    const clampedSim = Math.max(0, Math.min(1, vectorSim));
+    // Calibrate cosine similarity: <= 0.55 contributes 0/12, ramping linearly up to 12/12 at >= 0.93
+    const embPts =
+      clampedSim <= 0.55
+        ? 0
+        : Math.min(12, round2(((clampedSim - 0.55) / 0.38) * 12));
+    const scaledStructured = round2((rawStructuredVisual / 25) * 13);
+    visualScore = Math.min(MATCH_WEIGHTS.visual_attributes, round2(scaledStructured + embPts));
+    visualReason = `Hybrid visual score: structured traits ${scaledStructured}/13 + ${GEMINI_CONFIG.embeddingModel} cosine ${round2(
+      clampedSim * 100
+    )}% (${embPts}/12).`;
+    visualEmbeddingBreakdown = {
+      score: embPts,
+      maxScore: 12,
+      similarity: Math.round(clampedSim * 1000) / 1000,
+      model: GEMINI_CONFIG.embeddingModel,
+      reason: `Cosine similarity ${(clampedSim * 100).toFixed(1)}% via ${GEMINI_CONFIG.embeddingModel} (supporting signal, never proof of ownership).`,
+    };
+    if (clampedSim >= 0.78) {
+      matchingCharacteristics.push(
+        `Visual embedding alignment (${(clampedSim * 100).toFixed(0)}% via ${GEMINI_CONFIG.embeddingModel})`
+      );
+    } else if (clampedSim < 0.62) {
+      differences.push(
+        `Low photo embedding similarity (${(clampedSim * 100).toFixed(0)}%)`
+      );
+    }
+  }
 
   // 3. Description text (20 pts)
   const lostDescTokens = tokenize(`${lost.title} ${lost.description}`);
@@ -235,6 +278,7 @@ export function scoreItemPair(
         maxScore: MATCH_WEIGHTS.visual_attributes,
         reason: visualReason,
       },
+      ...(visualEmbeddingBreakdown ? { visual_embedding: visualEmbeddingBreakdown } : {}),
       description: {
         score: descriptionScore,
         maxScore: MATCH_WEIGHTS.description,
@@ -261,30 +305,80 @@ export function scoreItemPair(
   };
 }
 
+export function buildMatchClarification(
+  candidate: MatchCandidateResult,
+  lost: MatchableItem,
+  found: MatchableItem
+): MatchClarification | null {
+  const isBorderline = candidate.score >= 45 && candidate.score <= 68;
+  const hasConflicts = candidate.breakdown.differences.length > 0;
+  if (!isBorderline && !hasConflicts) return null;
+
+  const trigger: MatchClarification['trigger'] = hasConflicts
+    ? 'attribute_conflict'
+    : 'borderline_score';
+  const confirmingSignals = candidate.breakdown.matching_characteristics.slice(0, 4);
+  const conflictingSignals = candidate.breakdown.differences.slice(0, 4);
+
+  const summary =
+    trigger === 'attribute_conflict'
+      ? `Borderline or conflicting traits detected (${Math.round(candidate.score)}/100): ${conflictingSignals.join('; ')}.`
+      : `Moderate alignment (${Math.round(candidate.score)}/100) between "${lost.title}" and "${found.title}" — confirm private clues carefully before handoff.`;
+
+  let suggestedCheck =
+    'Ask claimant to verify all 3 private clues; escalate to administrator review if uncertain.';
+  if (conflictingSignals.some((d) => d.toLowerCase().includes('colour'))) {
+    suggestedCheck =
+      'Lighting differences can shift colour perception—check close-up material details and unique marks via ownership verification.';
+  } else if (conflictingSignals.some((d) => d.toLowerCase().includes('location'))) {
+    suggestedCheck =
+      'Item may have been moved after being lost—confirm specific campus building path and interior contents via verification clues.';
+  } else if (
+    (lost.ai_analysis?.needs_clearer_photo || found.ai_analysis?.needs_clearer_photo)
+  ) {
+    suggestedCheck =
+      'One photo had low Vision Detective confidence (<0.60); consider requesting a clearer angle if 2/3 clues reach admin review.';
+  }
+
+  return {
+    trigger,
+    summary,
+    suggestedCheck,
+    confirmingSignals,
+    conflictingSignals,
+    generatedBy: 'matching_detective_clarifier_v1',
+  };
+}
+
 export function runMatchingDetective(
   sourceType: 'lost' | 'found',
   sourceItem: MatchableItem,
   counterparts: MatchableItem[]
 ): MatchCandidateResult[] {
   const results: MatchCandidateResult[] = [];
+  const srcCampus = (sourceItem.campus_id || 'main-campus').trim().toLowerCase();
 
   for (const candidate of counterparts) {
-    // Never mix demo and live data, and never match a user's item with their own report
+    // Never mix demo and live data, never mix campuses, and never match a user's item with their own report
     if (Boolean(candidate.is_demo) !== Boolean(sourceItem.is_demo)) continue;
     if (candidate.user_id === sourceItem.user_id) continue;
+    if ((candidate.campus_id || 'main-campus').trim().toLowerCase() !== srcCampus) continue;
 
     const lost = sourceType === 'lost' ? sourceItem : candidate;
     const found = sourceType === 'found' ? sourceItem : candidate;
 
     const scored = scoreItemPair(lost, found);
     if (scored.score >= MATCH_THRESHOLDS.minimumVisibleScore) {
-      results.push({
+      const candidateResult: MatchCandidateResult = {
         lost_item_id: lost.id,
         found_item_id: found.id,
+        campus_id: sourceItem.campus_id || 'main-campus',
         score: scored.score,
         confidence_label: scored.confidence_label === 'high' ? 'high' : 'medium',
         breakdown: scored.breakdown,
-      });
+      };
+      candidateResult.clarification = buildMatchClarification(candidateResult, lost, found);
+      results.push(candidateResult);
     }
   }
 

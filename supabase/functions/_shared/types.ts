@@ -35,11 +35,14 @@ export interface VisionDetectiveOutput {
   modelName: string;
   analysis: VisionAnalysis;
   cached: boolean;
+  imageEmbedding?: number[] | null;
+  embeddingModel?: string | null;
 }
 
 export interface MatchableItem {
   id: string;
   user_id: string;
+  campus_id?: string;
   title: string;
   description: string;
   category: string;
@@ -47,6 +50,8 @@ export interface MatchableItem {
   event_at: string; // lost_at or found_at ISO timestamp
   ai_analysis: Partial<VisionAnalysis> | null;
   is_demo: boolean;
+  image_embedding?: number[] | null;
+  vector_similarity?: number | null;
 }
 
 export interface ScoreComponent {
@@ -58,6 +63,7 @@ export interface ScoreComponent {
 export interface MatchBreakdown {
   category: ScoreComponent;
   visual_attributes: ScoreComponent;
+  visual_embedding?: ScoreComponent & { similarity: number; model: string };
   description: ScoreComponent;
   location: ScoreComponent;
   time: ScoreComponent;
@@ -66,12 +72,24 @@ export interface MatchBreakdown {
   differences: string[];
 }
 
+export interface MatchClarification {
+  trigger: 'borderline_score' | 'attribute_conflict';
+  summary: string;
+  suggestedCheck: string;
+  confirmingSignals: string[];
+  conflictingSignals: string[];
+  generatedBy: string;
+}
+
 export interface MatchCandidateResult {
   lost_item_id: string;
   found_item_id: string;
+  campus_id?: string;
   score: number;
   confidence_label: 'high' | 'medium';
   breakdown: MatchBreakdown;
+  clarification?: MatchClarification | null;
+  case_trace_id?: string;
 }
 
 export type ClueCategory =

@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   checkVerificationAnswers,
   generateVerificationQuestions,
   normalizeAnswer,
+  phraseVerificationQuestionsWithAI,
 } from '../../supabase/functions/_shared/agents/verificationDetective.ts';
 import type { PrivateClue } from '../../supabase/functions/_shared/types.ts';
 
@@ -94,5 +95,50 @@ describe('Ownership Verification Detective', () => {
 
   it('normalizes punctuation and whitespace', () => {
     expect(normalizeAnswer('  Hello,   World-2026! ')).toBe('hello world 2026');
+  });
+
+  it('AI question phrasing never receives clue answers and falls back safely on HTTP error', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      questions: [
+                        'Which sticker or decal appears on the exterior?',
+                        'What engraved initials or digits mark the bottom?',
+                        'What style of strap or accessory is attached?',
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+
+    const safeInput = sampleClues.map((c) => ({ category: c.category, prompt_hint: 'visible edge' }));
+    const phrased = await phraseVerificationQuestionsWithAI(safeInput, 'bottles', {
+      apiKey: 'test-key',
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    expect(phrased).toHaveLength(3);
+    expect(phrased[0].question).toContain('sticker');
+    const requestBody = String(fetchMock.mock.calls[0]?.[1]?.body ?? '');
+    expect(requestBody.toLowerCase()).not.toContain('nasa');
+    expect(requestBody.toLowerCase()).not.toContain('paracord');
+
+    const failFetch = vi.fn().mockResolvedValue(new Response('unavailable', { status: 503 }));
+    const fallbackOut = await phraseVerificationQuestionsWithAI(safeInput, 'bottles', {
+      apiKey: 'test-key',
+      fetchFn: failFetch as unknown as typeof fetch,
+    });
+    expect(fallbackOut[0].question).toContain('sticker, decal, or custom mark');
   });
 });

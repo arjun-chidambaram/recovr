@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Loader2,
   ShieldCheck,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
+import type { AgentLogRow } from '../components/dashboard/AgentActivityCard';
 import { useAuth } from '../context/AuthContext';
 import { dismissMatch, getSignedPhotoUrls, startClaim } from '../lib/api';
-import { fetchMatchDetail } from '../lib/queries';
-import type { MatchRecord } from '../types/database';
+import { fetchCaseTraceLogs, fetchMatchDetail } from '../lib/queries';
+import type { MatchRecord, VisionAnalysis } from '../types/database';
 
 function ScoreRing({ score }: { score: number }) {
   const clamped = Math.max(0, Math.min(100, score));
@@ -57,6 +60,7 @@ export function MatchDetailPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [match, setMatch] = useState<MatchRecord | null>(null);
+  const [traceLogs, setTraceLogs] = useState<AgentLogRow[]>([]);
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
@@ -79,9 +83,13 @@ export function MatchDetailPage() {
         const paths = [row.lost_item?.image_path, row.found_item?.image_path].filter(
           (p): p is string => Boolean(p)
         );
-        if (paths.length > 0) {
-          const signed = await getSignedPhotoUrls(paths).catch(() => ({}));
-          if (active) setUrls(signed);
+        const [signed, logs] = await Promise.all([
+          paths.length > 0 ? getSignedPhotoUrls(paths).catch(() => ({})) : Promise.resolve({}),
+          row.case_trace_id ? fetchCaseTraceLogs(row.case_trace_id).catch(() => []) : Promise.resolve([]),
+        ]);
+        if (active) {
+          setUrls(signed);
+          setTraceLogs(logs);
         }
       } catch (e) {
         if (active) setError(e instanceof Error ? e.message : 'Unable to load match details.');
@@ -150,11 +158,66 @@ export function MatchDetailPage() {
   const components = [
     { label: 'Category', item: match.breakdown.category },
     { label: 'Visual Attributes', item: match.breakdown.visual_attributes },
+    ...(match.breakdown.visual_embedding
+      ? [
+          {
+            label: `Visual Embedding (${match.breakdown.visual_embedding.model}, ${Math.round(
+              match.breakdown.visual_embedding.similarity * 100
+            )}% cosine)`,
+            item: match.breakdown.visual_embedding,
+          },
+        ]
+      : []),
     { label: 'Description', item: match.breakdown.description },
     { label: 'Location', item: match.breakdown.location },
     { label: 'Time Proximity', item: match.breakdown.time },
     { label: 'Distinguishing Features', item: match.breakdown.distinguishing_features },
   ];
+
+  const renderVisionTraits = (analysis: VisionAnalysis | null | undefined, label: string) => {
+    if (!analysis) {
+      return (
+        <p className="text-xs text-slate-500">
+          {label}: Vision Detective attributes pending.
+        </p>
+      );
+    }
+    return (
+      <div className="space-y-1.5">
+        <p className="text-xs font-bold uppercase tracking-wider text-slate-600">{label}</p>
+        <div className="flex flex-wrap gap-1.5 text-xs">
+          <span className="rounded-full bg-[#EDE7FF] px-2.5 py-0.5 font-semibold text-[#4C1D95]">
+            {analysis.category}
+          </span>
+          <span className="rounded-full border border-[#ECE6FB] bg-white px-2.5 py-0.5 text-slate-700">
+            Colour: {analysis.colour}
+            {analysis.secondary_colour ? ` / ${analysis.secondary_colour}` : ''}
+          </span>
+          <span className="rounded-full border border-[#ECE6FB] bg-white px-2.5 py-0.5 text-slate-700">
+            Shape: {analysis.shape}
+          </span>
+          {analysis.material && (
+            <span className="rounded-full border border-[#ECE6FB] bg-white px-2.5 py-0.5 text-slate-700">
+              Material: {analysis.material}
+            </span>
+          )}
+          {analysis.brand && (
+            <span className="rounded-full border border-[#ECE6FB] bg-white px-2.5 py-0.5 font-medium text-slate-800">
+              Brand: {analysis.brand}
+            </span>
+          )}
+          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-slate-700">
+            Vision conf: {Math.round(analysis.confidence * 100)}%
+          </span>
+        </div>
+        {analysis.distinguishing_features?.length > 0 && (
+          <p className="text-xs text-slate-600">
+            Features: {analysis.distinguishing_features.join(', ')}
+          </p>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -244,6 +307,43 @@ export function MatchDetailPage() {
         </div>
       </div>
 
+      {/* Side-by-Side Extracted Gemini Vision Attributes */}
+      <div className="recovr-card p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <Sparkles className="h-5 w-5 text-[#6D4AE0]" aria-hidden="true" />
+          <h2 className="font-display text-lg font-bold text-slate-900">
+            Extracted Visual Attributes (Side-by-Side)
+          </h2>
+        </div>
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="rounded-2xl border border-[#ECE6FB] bg-[#F8F5FF]/50 p-4">
+            {renderVisionTraits(lost?.ai_analysis, 'Lost Photo Traits')}
+          </div>
+          <div className="rounded-2xl border border-[#ECE6FB] bg-[#F8F5FF]/50 p-4">
+            {renderVisionTraits(found?.ai_analysis, 'Found Photo Traits')}
+          </div>
+        </div>
+      </div>
+
+      {/* Borderline / Conflict Agent Clarification Card */}
+      {match.clarification && (
+        <div
+          role="note"
+          className="recovr-card border-amber-200 bg-amber-50/70 p-6 space-y-2 text-sm text-amber-950"
+        >
+          <div className="flex items-center gap-2 font-display text-base font-bold">
+            <AlertTriangle className="h-5 w-5 text-amber-600" aria-hidden="true" />
+            <span>
+              Matching Detective Clarification ({match.clarification.trigger.replace('_', ' ')})
+            </span>
+          </div>
+          <p>{match.clarification.summary}</p>
+          <p className="font-medium text-amber-900">
+            Suggested next check: {match.clarification.suggestedCheck}
+          </p>
+        </div>
+      )}
+
       {/* Matching Characteristics & Differences + Score Breakdown */}
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="recovr-card p-6 space-y-4">
@@ -332,6 +432,44 @@ export function MatchDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Unified Multi-Agent Case Trace Timeline */}
+      {traceLogs.length > 0 && (
+        <div className="recovr-card p-6 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-display text-lg font-bold text-slate-900">
+              <Activity className="h-5 w-5 text-[#6D4AE0]" aria-hidden="true" />
+              <span>Multi-Agent Case Trace Timeline</span>
+            </h2>
+            {match.case_trace_id && (
+              <span className="rounded-full bg-[#F8F5FF] px-3 py-1 font-mono text-xs text-[#4C1D95]">
+                Trace {match.case_trace_id.slice(0, 12)}
+              </span>
+            )}
+          </div>
+          <ol className="space-y-2 text-xs">
+            {traceLogs.map((log) => (
+              <li
+                key={log.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#ECE6FB] bg-[#F8F5FF]/40 px-3.5 py-2.5"
+              >
+                <div>
+                  <span className="font-bold text-slate-900">
+                    {log.agent_name} • {log.action}
+                  </span>
+                  <span className="ml-2 text-slate-600">
+                    {new Date(log.created_at).toLocaleTimeString()}
+                    {log.duration_ms !== null ? ` • ${log.duration_ms} ms` : ''}
+                  </span>
+                </div>
+                <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-bold uppercase text-[#4C1D95]">
+                  {log.status}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
     </div>
   );
 }

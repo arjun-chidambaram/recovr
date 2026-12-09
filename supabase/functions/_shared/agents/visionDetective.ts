@@ -8,6 +8,80 @@ export class VisionValidationError extends Error {
   }
 }
 
+export function l2Normalize(vec: number[]): number[] {
+  let sumSq = 0;
+  for (let i = 0; i < vec.length; i++) {
+    sumSq += vec[i] * vec[i];
+  }
+  const norm = Math.sqrt(sumSq);
+  if (!Number.isFinite(norm) || norm <= 1e-12) return vec.slice();
+  return vec.map((v) => v / norm);
+}
+
+export function cosineSimilarity(a: number[], b: number[]): number | null {
+  if (a.length === 0 || a.length !== b.length) return null;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  if (!Number.isFinite(denom) || denom <= 1e-12) return null;
+  return Math.max(-1, Math.min(1, dot / denom));
+}
+
+export function formatPgVector(vec: number[] | null | undefined): string | null {
+  if (!vec || vec.length === 0) return null;
+  return `[${vec.map((v) => Number(v.toFixed(6))).join(',')}]`;
+}
+
+export function parsePgVector(raw: unknown): number[] | null {
+  if (Array.isArray(raw)) {
+    const nums = raw.map(Number).filter((n) => Number.isFinite(n));
+    return nums.length > 0 ? nums : null;
+  }
+  if (typeof raw === 'string' && raw.startsWith('[') && raw.endsWith(']')) {
+    const nums = raw
+      .slice(1, -1)
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n));
+    return nums.length > 0 ? nums : null;
+  }
+  return null;
+}
+
+const MODEL_CIRCUITS = new Map<string, { consecutiveFailures: number; openUntil: number }>();
+
+export function resetModelCircuitBreakers(): void {
+  MODEL_CIRCUITS.clear();
+}
+
+export function getOpenCircuitBreakerModels(now = Date.now()): string[] {
+  const open: string[] = [];
+  for (const [model, state] of MODEL_CIRCUITS.entries()) {
+    if (state.openUntil > now) open.push(model);
+  }
+  return open;
+}
+
+function recordModelFailure(modelName: string, now = Date.now()): void {
+  const prev = MODEL_CIRCUITS.get(modelName) ?? { consecutiveFailures: 0, openUntil: 0 };
+  const nextCount = prev.consecutiveFailures + 1;
+  const openUntil =
+    nextCount >= GEMINI_CONFIG.circuitBreakerFailureThreshold
+      ? now + GEMINI_CONFIG.circuitBreakerCooldownMs
+      : 0;
+  MODEL_CIRCUITS.set(modelName, { consecutiveFailures: nextCount, openUntil });
+}
+
+function recordModelSuccess(modelName: string): void {
+  MODEL_CIRCUITS.delete(modelName);
+}
+
 export interface VisionDiagnostics {
   modelsAttempted: string[];
   statuses: Array<{ model: string; attempt: number; status: number | 'timeout' | 'network'; detail?: string }>;
@@ -57,12 +131,19 @@ export class GeminiRateLimitError extends GeminiTransientError {
 }
 
 export interface VisionCacheAdapter {
-  getBySha256(sha256: string): Promise<{ model_name: string; analysis: VisionAnalysis } | null>;
+  getBySha256(sha256: string): Promise<{
+    model_name: string;
+    analysis: VisionAnalysis;
+    image_embedding?: number[] | null;
+    embedding_model?: string | null;
+  } | null>;
   save(entry: {
     image_sha256: string;
     model_name: string;
     analysis: VisionAnalysis;
     confidence: number;
+    image_embedding?: number[] | null;
+    embedding_model?: string | null;
     is_demo: boolean;
   }): Promise<void>;
 }
@@ -74,6 +155,8 @@ export interface VisionDeps {
   sleepFn?: (ms: number) => Promise<void>;
   jitterFn?: (maxJitterMs: number) => number;
   models?: readonly string[];
+  enableEmbeddings?: boolean;
+  useCircuitBreaker?: boolean;
   maxRetries?: number;
   baseBackoffMs?: number;
   maxJitterMs?: number;
@@ -209,6 +292,95 @@ export async function listSupportedGeminiModels(
   return { models, status: res.status };
 }
 
+export async function generateImageEmbedding(
+  input: {
+    imageBytes?: Uint8Array;
+    mimeType?: string;
+    visualSummaryText?: string;
+  },
+  deps: Pick<
+    VisionDeps,
+    'apiKey' | 'fetchFn' | 'sleepFn' | 'jitterFn' | 'maxRetries' | 'baseBackoffMs' | 'maxJitterMs' | 'requestTimeoutMs'
+  >
+): Promise<{ vector: number[]; modelName: string } | null> {
+  if (!deps.apiKey) return null;
+
+  const fetchFn = deps.fetchFn ?? fetch;
+  const sleepFn = deps.sleepFn ?? defaultSleep;
+  const jitterFn = deps.jitterFn ?? defaultJitter;
+  const maxRetries = Math.min(1, deps.maxRetries ?? GEMINI_CONFIG.maxRetries);
+  const baseBackoffMs = deps.baseBackoffMs ?? 400;
+  const maxJitterMs = deps.maxJitterMs ?? 150;
+  const timeoutMs = deps.requestTimeoutMs ?? 20_000;
+
+  const parts: Array<Record<string, unknown>> = [];
+  const supportsInlineImage =
+    input.imageBytes &&
+    input.imageBytes.byteLength > 0 &&
+    (input.mimeType === 'image/png' || input.mimeType === 'image/jpeg');
+
+  if (supportsInlineImage && input.imageBytes) {
+    parts.push({
+      inlineData: {
+        mimeType: input.mimeType,
+        data: uint8ToBase64(input.imageBytes),
+      },
+    });
+  }
+  if (input.visualSummaryText && input.visualSummaryText.trim().length > 0) {
+    parts.push({ text: sanitizeUntrustedText(input.visualSummaryText, 400) });
+  }
+  if (parts.length === 0) return null;
+
+  const url = `${GEMINI_CONFIG.apiBase}/models/${GEMINI_CONFIG.embeddingModel}:embedContent`;
+  const payload = JSON.stringify({
+    content: { parts },
+    outputDimensionality: GEMINI_CONFIG.embeddingDimensions,
+  });
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+      const res = await fetchFn(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': deps.apiKey,
+        },
+        body: payload,
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (timeoutId !== null) clearTimeout(timeoutId);
+
+      if (res.status === 429 || res.status >= 500) {
+        if (attempt < maxRetries) {
+          await sleepFn(baseBackoffMs * Math.pow(2, attempt) + jitterFn(maxJitterMs));
+          continue;
+        }
+        return null;
+      }
+      if (!res.ok) return null;
+
+      const json = (await res.json()) as { embedding?: { values?: number[] } };
+      const raw = json.embedding?.values;
+      if (!Array.isArray(raw) || raw.length === 0) return null;
+      return {
+        vector: l2Normalize(raw.map(Number)),
+        modelName: GEMINI_CONFIG.embeddingModel,
+      };
+    } catch {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      if (attempt < maxRetries) {
+        await sleepFn(baseBackoffMs * Math.pow(2, attempt) + jitterFn(maxJitterMs));
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
 export async function runVisionDetective(
   input: VisionDetectiveInput,
   deps: VisionDeps
@@ -235,15 +407,43 @@ export async function runVisionDetective(
   }
 
   const imageSha256 = await sha256Hex(input.imageBytes);
+  const enableEmbeddings = deps.enableEmbeddings ?? false;
 
   if (deps.cache) {
     const cached = await deps.cache.getBySha256(imageSha256);
     if (cached) {
+      let cachedVec = cached.image_embedding ?? null;
+      let cachedEmbModel = cached.embedding_model ?? null;
+      if (enableEmbeddings && !cachedVec) {
+        const emb = await generateImageEmbedding(
+          {
+            imageBytes: input.imageBytes,
+            mimeType: input.mimeType,
+            visualSummaryText: `${cached.analysis.category} ${cached.analysis.colour} ${cached.analysis.shape} ${cached.analysis.material ?? ''} ${cached.analysis.distinguishing_features.join(' ')}`,
+          },
+          deps
+        );
+        if (emb) {
+          cachedVec = emb.vector;
+          cachedEmbModel = emb.modelName;
+          await deps.cache.save({
+            image_sha256: imageSha256,
+            model_name: cached.model_name,
+            analysis: cached.analysis,
+            confidence: cached.analysis.confidence,
+            image_embedding: cachedVec,
+            embedding_model: cachedEmbModel,
+            is_demo: Boolean(input.isDemo),
+          });
+        }
+      }
       return {
         imageSha256,
         modelName: cached.model_name,
         analysis: cached.analysis,
         cached: true,
+        imageEmbedding: cachedVec,
+        embeddingModel: cachedEmbModel,
       };
     }
   }
@@ -255,10 +455,21 @@ export async function runVisionDetective(
   const baseBackoffMs = deps.baseBackoffMs ?? GEMINI_CONFIG.baseBackoffMs;
   const maxJitterMs = deps.maxJitterMs ?? GEMINI_CONFIG.maxJitterMs;
   const timeoutMs = deps.requestTimeoutMs ?? GEMINI_CONFIG.requestTimeoutMs;
-  const candidateModels =
+  const baseModels =
     deps.models && deps.models.length > 0
-      ? deps.models
+      ? [...deps.models]
       : [GEMINI_CONFIG.model, ...GEMINI_CONFIG.fallbackModels];
+
+  const useCircuitBreaker = deps.useCircuitBreaker ?? true;
+  const now = Date.now();
+  const healthyModels = useCircuitBreaker
+    ? baseModels.filter((m) => (MODEL_CIRCUITS.get(m)?.openUntil ?? 0) <= now)
+    : baseModels;
+  const openModels = useCircuitBreaker
+    ? baseModels.filter((m) => (MODEL_CIRCUITS.get(m)?.openUntil ?? 0) > now)
+    : [];
+  const candidateModels =
+    healthyModels.length > 0 ? [...healthyModels, ...openModels] : baseModels;
 
   const safeTitle = sanitizeUntrustedText(input.userTitle, 120);
   const safeDescription = sanitizeUntrustedText(input.userDescription, 300);
@@ -342,6 +553,7 @@ export async function runVisionDetective(
           await sleepFn(delayMs);
           continue;
         }
+        if (useCircuitBreaker) recordModelFailure(modelName);
         break; // Fail over to next candidate model if one exists
       } finally {
         if (timeoutId !== null) clearTimeout(timeoutId);
@@ -362,6 +574,7 @@ export async function runVisionDetective(
           await sleepFn(delayMs);
           continue;
         }
+        if (useCircuitBreaker) recordModelFailure(modelName);
         break; // Try next fallback model after exhausting retries on this model
       }
 
@@ -432,12 +645,27 @@ export async function runVisionDetective(
           : {}),
       };
 
+      if (useCircuitBreaker) recordModelSuccess(modelName);
+
+      const embResult = enableEmbeddings
+        ? await generateImageEmbedding(
+            {
+              imageBytes: input.imageBytes,
+              mimeType: input.mimeType,
+              visualSummaryText: `${analysis.category} ${analysis.colour} ${analysis.secondary_colour ?? ''} ${analysis.shape} ${analysis.material ?? ''} ${analysis.brand ?? ''} ${analysis.distinguishing_features.join(' ')}`,
+            },
+            deps
+          )
+        : null;
+
       if (deps.cache) {
         await deps.cache.save({
           image_sha256: imageSha256,
           model_name: modelName,
           analysis,
           confidence: analysis.confidence,
+          image_embedding: embResult?.vector ?? null,
+          embedding_model: embResult?.modelName ?? null,
           is_demo: Boolean(input.isDemo),
         });
       }
@@ -447,6 +675,8 @@ export async function runVisionDetective(
         modelName,
         analysis,
         cached: false,
+        imageEmbedding: embResult?.vector ?? null,
+        embeddingModel: embResult?.modelName ?? null,
       };
     }
   }

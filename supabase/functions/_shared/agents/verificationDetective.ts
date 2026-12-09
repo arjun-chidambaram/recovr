@@ -1,3 +1,4 @@
+import { GEMINI_CONFIG } from '../config.ts';
 import type {
   AnswerCheckItemResult,
   AnswerCheckResult,
@@ -49,6 +50,114 @@ export function generateVerificationQuestions(
       question: `${baseQuestion}${contextSuffix}${safeHint}`,
     };
   });
+}
+
+/**
+ * Optional AI-assisted phrasing of ownership verification questions.
+ * SECURITY INVARIANT: Function signature accepts ONLY category & prompt_hint (never clue.answer),
+ * so secret ownership answers can never reach the LLM prompt or response.
+ */
+export async function phraseVerificationQuestionsWithAI(
+  clues: Pick<PrivateClue, 'category' | 'prompt_hint'>[],
+  itemCategory: string | undefined,
+  deps: {
+    apiKey?: string;
+    fetchFn?: typeof fetch;
+    timeoutMs?: number;
+  } = {}
+): Promise<VerificationQuestion[]> {
+  const fallback = generateVerificationQuestions(clues, itemCategory);
+  if (!deps.apiKey) {
+    return fallback;
+  }
+
+  const sanitizedInputs = fallback.map((q, idx) => ({
+    index: idx,
+    category: q.category,
+    prompt_hint: clues[idx]?.prompt_hint
+      ? String(clues[idx].prompt_hint).replace(/[<>{}]/g, '').slice(0, 80)
+      : null,
+  }));
+
+  const fetchFn = deps.fetchFn ?? fetch;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), deps.timeoutMs ?? 8000)
+    : null;
+
+  try {
+    const res = await fetchFn(
+      `${GEMINI_CONFIG.apiBase}/models/${GEMINI_CONFIG.questionPhrasingModel}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': deps.apiKey,
+        },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: [
+                    'Rephrase these 3 ownership verification questions so they sound natural and clear for a student.',
+                    'Return JSON with { "questions": string[] } of exact length 3.',
+                    'NEVER invent facts or reveal answers; use only the clue category and optional hint.',
+                    `Item category: ${itemCategory ?? 'item'}`,
+                    `Clue categories JSON: ${JSON.stringify(sanitizedInputs)}`,
+                  ].join('\n'),
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: 'object',
+              properties: {
+                questions: {
+                  type: 'array',
+                  items: { type: 'string' },
+                },
+              },
+              required: ['questions'],
+            },
+          },
+        }),
+        ...(controller ? { signal: controller.signal } : {}),
+      }
+    );
+    if (timeoutId !== null) clearTimeout(timeoutId);
+    if (!res.ok) return fallback;
+
+    const payload = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) return fallback;
+
+    const parsed = JSON.parse(rawText) as { questions?: unknown[] };
+    if (!Array.isArray(parsed.questions) || parsed.questions.length < 3) {
+      return fallback;
+    }
+
+    const phrasedList = parsed.questions;
+    return fallback.map((base, idx) => {
+      const candidate = phrasedList[idx];
+      const cleaned =
+        typeof candidate === 'string' ? candidate.replace(/[<>]/g, '').trim().slice(0, 220) : '';
+      return {
+        index: idx,
+        category: base.category,
+        question: cleaned.length >= 12 ? cleaned : base.question,
+      };
+    });
+  } catch {
+    if (timeoutId !== null) clearTimeout(timeoutId);
+    return fallback;
+  }
 }
 
 export function normalizeAnswer(input: string): string {

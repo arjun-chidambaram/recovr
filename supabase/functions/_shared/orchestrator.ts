@@ -23,10 +23,13 @@ export interface OrchestratorReportDeps {
   sleepFn?: (ms: number) => Promise<void>;
   jitterFn?: (maxJitterMs: number) => number;
   models?: readonly string[];
+  enableEmbeddings?: boolean;
   allowPendingFallback?: boolean;
   fetchCounterparts: (
     reportType: 'lost' | 'found',
-    isDemo: boolean
+    isDemo: boolean,
+    sourceItem?: MatchableItem,
+    queryEmbedding?: number[] | null
   ) => Promise<MatchableItem[]>;
   saveVisionResult: (
     reportType: 'lost' | 'found',
@@ -73,10 +76,11 @@ export async function orchestrateReportPipeline(
     agent_name: 'orchestrator',
     action: `process_${input.reportType}_report`,
     status: 'started',
+    case_trace_id: traceId,
     user_id: input.userId,
     related_entity_type: `${input.reportType}_item`,
     related_entity_id: input.item.id,
-    metadata: { trace_id: traceId },
+    metadata: { trace_id: traceId, campus_id: input.item.campus_id ?? 'main-campus' },
     is_demo: input.item.is_demo,
   });
 
@@ -104,6 +108,7 @@ export async function orchestrateReportPipeline(
         sleepFn: deps.sleepFn,
         jitterFn: deps.jitterFn,
         models: deps.models,
+        enableEmbeddings: deps.enableEmbeddings ?? false,
       }
     );
 
@@ -112,6 +117,7 @@ export async function orchestrateReportPipeline(
       agent_name: 'vision_detective',
       action: 'analyze_item_photo',
       status: vision.cached ? 'cached' : 'succeeded',
+      case_trace_id: traceId,
       user_id: input.userId,
       related_entity_type: `${input.reportType}_item`,
       related_entity_id: input.item.id,
@@ -119,6 +125,8 @@ export async function orchestrateReportPipeline(
       metadata: {
         trace_id: traceId,
         model: vision.modelName,
+        embedding_model: vision.embeddingModel ?? null,
+        has_embedding: Boolean(vision.imageEmbedding?.length),
         confidence: vision.analysis.confidence,
         needs_clearer_photo: vision.analysis.needs_clearer_photo,
         image_sha256: vision.imageSha256,
@@ -139,6 +147,7 @@ export async function orchestrateReportPipeline(
       agent_name: 'vision_detective',
       action: 'analyze_item_photo',
       status: 'failed',
+      case_trace_id: traceId,
       user_id: input.userId,
       related_entity_type: `${input.reportType}_item`,
       related_entity_id: input.item.id,
@@ -173,14 +182,21 @@ export async function orchestrateReportPipeline(
     steps.push('Vision Detective queued report as AI Pending after Gemini unavailability (no AI fields fabricated)');
   }
 
-  // Step 2: Matching Detective (uses real AI analysis if available, otherwise strictly metadata/text/location/time only)
+  // Step 2: Matching Detective (uses real AI analysis + embedding if available, otherwise strictly metadata/text/location/time only)
   const tMatch = Date.now();
   const enrichedSource: MatchableItem = {
     ...input.item,
     ai_analysis: vision ? vision.analysis : null,
+    image_embedding: vision?.imageEmbedding ?? input.item.image_embedding ?? null,
   };
-  const counterparts = await deps.fetchCounterparts(input.reportType, input.item.is_demo);
-  const candidates = runMatchingDetective(input.reportType, enrichedSource, counterparts);
+  const counterparts = await deps.fetchCounterparts(
+    input.reportType,
+    input.item.is_demo,
+    enrichedSource,
+    enrichedSource.image_embedding ?? null
+  );
+  const rawCandidates = runMatchingDetective(input.reportType, enrichedSource, counterparts);
+  const candidates = rawCandidates.map((c) => ({ ...c, case_trace_id: traceId }));
 
   const savedMatches: Array<MatchCandidateResult & { id: string; created: boolean }> = [];
   const counterpartMap = new Map(counterparts.map((c) => [c.id, c]));
@@ -188,6 +204,24 @@ export async function orchestrateReportPipeline(
   for (const candidate of candidates) {
     const saved = await deps.upsertMatch(candidate);
     savedMatches.push({ ...candidate, ...saved });
+
+    if (candidate.clarification) {
+      await deps.db.insertAgentLog({
+        agent_name: 'matching_detective',
+        action: 'clarify_borderline_match',
+        status: 'succeeded',
+        case_trace_id: traceId,
+        user_id: input.userId,
+        related_entity_type: 'match',
+        related_entity_id: saved.id,
+        metadata: {
+          trace_id: traceId,
+          trigger: candidate.clarification.trigger,
+          score: candidate.score,
+        },
+        is_demo: input.item.is_demo,
+      });
+    }
 
     if (saved.created) {
       const otherId =
@@ -225,6 +259,7 @@ export async function orchestrateReportPipeline(
     agent_name: 'matching_detective',
     action: 'score_counterparts',
     status: 'succeeded',
+    case_trace_id: traceId,
     user_id: input.userId,
     related_entity_type: `${input.reportType}_item`,
     related_entity_id: input.item.id,
@@ -234,6 +269,7 @@ export async function orchestrateReportPipeline(
       evaluated_count: counterparts.length,
       matches_found: savedMatches.length,
       used_ai_visuals: Boolean(vision),
+      used_visual_embedding: Boolean(enrichedSource.image_embedding?.length),
     },
     is_demo: input.item.is_demo,
   });
@@ -245,6 +281,7 @@ export async function orchestrateReportPipeline(
     agent_name: 'recovery_coordinator',
     action: 'notify_matches',
     status: savedMatches.length > 0 ? 'succeeded' : 'skipped',
+    case_trace_id: traceId,
     user_id: input.userId,
     related_entity_type: `${input.reportType}_item`,
     related_entity_id: input.item.id,
@@ -256,6 +293,7 @@ export async function orchestrateReportPipeline(
     agent_name: 'orchestrator',
     action: `process_${input.reportType}_report`,
     status: 'succeeded',
+    case_trace_id: traceId,
     user_id: input.userId,
     related_entity_type: `${input.reportType}_item`,
     related_entity_id: input.item.id,

@@ -67,7 +67,8 @@ export async function prepareUploadImage(file: File): Promise<PreparedImage> {
     if (!ctx) throw new Error('Browser canvas context unavailable.');
     ctx.drawImage(img, 0, 0, width, height);
 
-    const outMime = file.type === 'image/png' ? 'image/webp' : file.type;
+    // Preserve PNG/JPEG directly so multimodal image embeddings (gemini-embedding-2) accept the encoded image
+    const outMime = file.type === 'image/png' ? 'image/jpeg' : file.type;
     let quality = 0.86;
     let blob = await canvasToBlob(canvas, outMime, quality);
 

@@ -1,13 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GeminiRateLimitError,
   GeminiTransientError,
+  generateImageEmbedding,
+  resetModelCircuitBreakers,
   runVisionDetective,
 } from '../../supabase/functions/_shared/agents/visionDetective.ts';
 
 const TINY_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
 
 describe('Vision Detective', () => {
+  beforeEach(() => {
+    resetModelCircuitBreakers();
+  });
   it('retries HTTP 429 with bounded exponential backoff + jitter across candidate models', async () => {
     const fetchMock = vi.fn().mockImplementation(async () =>
       new Response(JSON.stringify({ error: { message: 'rate limited for AIzaFakeSecretKey12345' } }), {
@@ -237,5 +242,75 @@ describe('Vision Detective', () => {
     ).rejects.toThrow(/5 MB/i);
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('generates L2-normalized 768-d image embeddings via gemini-embedding-2', async () => {
+    const rawVec = Array.from({ length: 768 }, (_, i) => (i === 0 ? 3 : i === 1 ? 4 : 0));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ embedding: { values: rawVec } }), { status: 200 })
+    );
+
+    const emb = await generateImageEmbedding(
+      { imageBytes: TINY_JPEG, mimeType: 'image/jpeg', visualSummaryText: 'bottles cobalt blue' },
+      { apiKey: 'test-key', fetchFn: fetchMock as unknown as typeof fetch }
+    );
+
+    expect(emb).not.toBeNull();
+    expect(emb!.modelName).toBe('gemini-embedding-2');
+    expect(emb!.vector).toHaveLength(768);
+    expect(emb!.vector[0]).toBeCloseTo(0.6, 5);
+    expect(emb!.vector[1]).toBeCloseTo(0.8, 5);
+    const [reqUrl] = fetchMock.mock.calls[0];
+    expect(String(reqUrl)).toContain('/models/gemini-embedding-2:embedContent');
+  });
+
+  it('opens circuit breaker after consecutive model failures and bypasses directly to fallback', async () => {
+    resetModelCircuitBreakers();
+    let callCounter = 0;
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      callCounter += 1;
+      // Fail primary on calls 1 & 2 (1st run) and 4 & 5 (2nd run), succeed on fallback calls 3, 6, and 7 (3rd run skips primary!)
+      if (callCounter === 1 || callCounter === 2 || callCounter === 4 || callCounter === 5) {
+        return new Response('overloaded', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          output_text: JSON.stringify({
+            category: 'keys',
+            colour: 'silver',
+            shape: 'keychain',
+            brand: null,
+            distinguishing_features: ['brass ring'],
+            confidence: 0.9,
+          }),
+        }),
+        { status: 200 }
+      );
+    });
+
+    const commonDeps = {
+      apiKey: 'test-key',
+      models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const,
+      useCircuitBreaker: true,
+      maxRetries: 1,
+      baseBackoffMs: 1,
+      jitterFn: () => 0,
+      sleepFn: async () => {},
+      fetchFn: fetchMock as unknown as typeof fetch,
+    };
+
+    const first = await runVisionDetective({ imageBytes: TINY_JPEG, mimeType: 'image/jpeg' }, commonDeps);
+    expect(first.modelName).toBe('gemini-3.5-flash-lite');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    const second = await runVisionDetective({ imageBytes: TINY_JPEG, mimeType: 'image/jpeg' }, commonDeps);
+    expect(second.modelName).toBe('gemini-3.5-flash-lite');
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+
+    // Circuit is now open for gemini-4-hydrogen (threshold=2 failures reached) -> 3rd run calls fallback ONCE directly
+    const third = await runVisionDetective({ imageBytes: TINY_JPEG, mimeType: 'image/jpeg' }, commonDeps);
+    expect(third.modelName).toBe('gemini-3.5-flash-lite');
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+    resetModelCircuitBreakers();
   });
 });

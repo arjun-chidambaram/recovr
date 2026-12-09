@@ -30,6 +30,7 @@ export async function fetchPublicCatalogPage(params: {
   isDemo: boolean;
   search?: string;
   category?: string;
+  campusId?: string;
   page?: number;
   pageSize?: number;
 }): Promise<{ items: PublicItem[]; totalCount: number }> {
@@ -46,6 +47,10 @@ export async function fetchPublicCatalogPage(params: {
 
   if (params.category && params.category !== 'all') {
     query = query.eq('category', params.category);
+  }
+
+  if (params.campusId && params.campusId !== 'all') {
+    query = query.eq('campus_id', params.campusId);
   }
 
   const cleanSearch = params.search ? sanitizeSearchTerm(params.search) : '';
@@ -195,11 +200,11 @@ export async function fetchDashboardData(userId: string, isDemo: boolean): Promi
       .limit(10),
     supabase
       .from('agent_logs')
-      .select('id, agent_name, action, status, duration_ms, error_message, is_demo, created_at')
+      .select('id, agent_name, action, status, case_trace_id, duration_ms, error_message, is_demo, created_at')
       .eq('user_id', userId)
       .eq('is_demo', isDemo)
       .order('created_at', { ascending: false })
-      .limit(12),
+      .limit(15),
   ]);
 
   return {
@@ -214,6 +219,24 @@ export async function fetchDashboardData(userId: string, isDemo: boolean): Promi
 
 export async function markNotificationRead(notifId: string): Promise<void> {
   await supabase.from('notifications').update({ is_read: true }).eq('id', notifId);
+}
+
+export async function fetchUnreadNotificationCount(userId: string): Promise<number> {
+  const { count } = await supabase
+    .from('notifications')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', userId)
+    .eq('is_read', false);
+  return count ?? 0;
+}
+
+export async function fetchCaseTraceLogs(caseTraceId: string): Promise<AgentLogRow[]> {
+  const { data } = await supabase
+    .from('agent_logs')
+    .select('id, agent_name, action, status, case_trace_id, duration_ms, error_message, is_demo, created_at')
+    .eq('case_trace_id', caseTraceId)
+    .order('created_at', { ascending: true });
+  return (data ?? []) as AgentLogRow[];
 }
 
 export async function fetchAdminConsoleData(): Promise<{

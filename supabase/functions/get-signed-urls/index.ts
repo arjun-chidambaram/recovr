@@ -17,7 +17,7 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    await requireAuthenticatedUser(req);
+    const user = await requireAuthenticatedUser(req);
     const body = (await req.json()) as { paths?: string[] };
     const paths = Array.isArray(body.paths)
       ? body.paths.filter((p) => typeof p === 'string' && p.length > 0 && !p.includes('..')).slice(0, 50)
@@ -28,14 +28,39 @@ Deno.serve(async (req: Request) => {
     }
 
     const service = createServiceClient();
-    const [{ data: lostPaths }, { data: foundPaths }] = await Promise.all([
-      service.from('lost_items').select('image_path').in('image_path', paths),
-      service.from('found_items').select('image_path').in('image_path', paths),
+    const [{ data: lostRows }, { data: foundRows }] = await Promise.all([
+      service.from('lost_items').select('id, image_path, status, user_id').in('image_path', paths),
+      service.from('found_items').select('id, image_path, status, user_id').in('image_path', paths),
     ]);
-    const allowedSet = new Set([
-      ...(lostPaths ?? []).map((r) => r.image_path as string),
-      ...(foundPaths ?? []).map((r) => r.image_path as string),
-    ]);
+
+    const candidateRows = [
+      ...((lostRows ?? []) as Array<{ id: string; image_path: string; status: string; user_id: string }>),
+      ...((foundRows ?? []) as Array<{ id: string; image_path: string; status: string; user_id: string }>),
+    ];
+
+    const hasClosedRows = candidateRows.some(
+      (r) => (r.status === 'returned' || r.status === 'closed') && r.user_id !== user.id
+    );
+
+    const participantItemIds = new Set<string>();
+    if (hasClosedRows && !user.isAdmin) {
+      const { data: userClaims } = await service
+        .from('claims')
+        .select('lost_item_id, found_item_id')
+        .or(`claimant_id.eq.${user.id},finder_id.eq.${user.id}`);
+      for (const claim of (userClaims ?? []) as Array<{ lost_item_id: string; found_item_id: string }>) {
+        participantItemIds.add(claim.lost_item_id);
+        participantItemIds.add(claim.found_item_id);
+      }
+    }
+
+    const allowedSet = new Set<string>();
+    for (const row of candidateRows) {
+      const isClosed = row.status === 'returned' || row.status === 'closed';
+      if (!isClosed || user.isAdmin || row.user_id === user.id || participantItemIds.has(row.id)) {
+        allowedSet.add(row.image_path);
+      }
+    }
     const verifiedPaths = paths.filter((p) => allowedSet.has(p));
 
     if (verifiedPaths.length === 0) {

@@ -1,4 +1,5 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
+import { phraseVerificationQuestionsWithAI } from '../_shared/agents/verificationDetective.ts';
 import {
   adminReviewAction,
   dismissMatchAction,
@@ -24,7 +25,7 @@ function makeClaimRepo(service: ReturnType<typeof createServiceClient>): ClaimRe
     async getMatchById(matchId) {
       const { data } = await service
         .from('matches')
-        .select('id, lost_item_id, found_item_id, is_demo')
+        .select('id, lost_item_id, found_item_id, case_trace_id, is_demo')
         .eq('id', matchId)
         .single();
       return (data as MatchRow | null) ?? null;
@@ -159,7 +160,17 @@ Deno.serve(async (req: Request) => {
     }
 
     if (body.action === 'start_claim') {
-      const res = await startClaimAction(repo, db, actor, body.matchId);
+      const geminiApiKey = Deno.env.get('GEMINI_API_KEY') ?? '';
+      const res = await startClaimAction(
+        repo,
+        db,
+        actor,
+        body.matchId,
+        geminiApiKey
+          ? (clues, itemCategory) =>
+              phraseVerificationQuestionsWithAI(clues, itemCategory, { apiKey: geminiApiKey })
+          : undefined
+      );
       return jsonResponse(res.body, res.status, req);
     }
 

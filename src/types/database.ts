@@ -3,6 +3,7 @@ import type {
   ItemCategory,
   MatchBreakdown,
   MatchCandidateResult,
+  MatchClarification,
   VerificationQuestion,
   VisionAnalysis,
 } from '../../supabase/functions/_shared/types';
@@ -12,9 +13,26 @@ export type {
   ItemCategory,
   MatchBreakdown,
   MatchCandidateResult,
+  MatchClarification,
   VerificationQuestion,
   VisionAnalysis,
 };
+
+export const CAMPUSES: { value: string; label: string }[] = [
+  { value: 'main-campus', label: 'Main Campus' },
+  { value: 'engineering-quad', label: 'Engineering & Science Quad' },
+  { value: 'north-residence', label: 'North Residence Halls' },
+];
+
+export const CAMPUS_BUILDINGS: Record<string, string[]> = {
+  'main-campus': ['Science Library', 'Student Union', 'Central Dining Hall', 'Main Quad'],
+  'engineering-quad': ['Engineering Atrium', 'Physics Lab Wing', 'CS Innovation Hub', 'Maker Space'],
+  'north-residence': ['North Hall Lobby', 'Campus Rec Center', 'West Gate Bike Rack', 'Graduate Commons'],
+};
+
+export function getCampusLabel(campusId?: string | null): string {
+  return CAMPUSES.find((c) => c.value === campusId)?.label ?? 'Main Campus';
+}
 
 export const ITEM_CATEGORIES: { value: ItemCategory; label: string }[] = [
   { value: 'electronics', label: 'Electronics & Tech' },
@@ -65,6 +83,7 @@ export interface PublicItem {
   id: string;
   is_own?: boolean;
   user_id?: string;
+  campus_id?: string;
   title: string;
   description: string;
   category: string;
@@ -83,6 +102,9 @@ export interface MatchRecord {
   id: string;
   lost_item_id: string;
   found_item_id: string;
+  campus_id?: string;
+  case_trace_id?: string | null;
+  clarification?: MatchClarification | null;
   score: number;
   confidence_label: 'high' | 'medium';
   breakdown: MatchBreakdown;
@@ -100,6 +122,7 @@ export interface ClaimRecord {
   found_item_id: string;
   claimant_id: string;
   finder_id: string;
+  case_trace_id?: string | null;
   questions: VerificationQuestion[];
   status: 'pending_verification' | 'approved' | 'admin_review' | 'rejected' | 'returned';
   attempt_count: number;

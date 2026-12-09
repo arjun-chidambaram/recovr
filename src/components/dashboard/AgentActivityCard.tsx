@@ -5,6 +5,7 @@ export interface AgentLogRow {
   agent_name: string;
   action: string;
   status: string;
+  case_trace_id?: string | null;
   duration_ms: number | null;
   error_message: string | null;
   is_demo: boolean;
@@ -55,10 +56,15 @@ export function AgentActivityCard({
                   {log.status}
                 </span>
               </div>
-              <div className="mt-0.5 text-slate-600">
-                {new Date(log.created_at).toLocaleTimeString()}
-                {log.duration_ms !== null ? ` • ${log.duration_ms} ms` : ''}
-                {log.error_message ? ` • ${log.error_message.slice(0, 80)}` : ''}
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-slate-600">
+                <span>{new Date(log.created_at).toLocaleTimeString()}</span>
+                {log.duration_ms !== null && <span>• {log.duration_ms} ms</span>}
+                {log.case_trace_id && (
+                  <span className="rounded bg-[#F8F5FF] px-1.5 py-0.5 font-mono text-[10px] text-[#4C1D95]">
+                    trace:{log.case_trace_id.slice(0, 8)}
+                  </span>
+                )}
+                {log.error_message && <span>• {log.error_message.slice(0, 80)}</span>}
               </div>
             </li>
           ))}

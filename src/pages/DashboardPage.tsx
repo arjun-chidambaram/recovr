@@ -27,6 +27,8 @@ export function DashboardPage() {
   const [claims, setClaims] = useState<ClaimRecord[]>([]);
   const [agentLogs, setAgentLogs] = useState<AgentLogRow[]>([]);
   const [myReports, setMyReports] = useState<Array<PublicItem & { kind: 'lost' | 'found' }>>([]);
+  const [reportsSearch, setReportsSearch] = useState('');
+  const [showAllReports, setShowAllReports] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const [verifiedBanner, setVerifiedBanner] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
@@ -67,9 +69,7 @@ export function DashboardPage() {
     setLostCount(typedLost.length);
     setFoundCount(typedFound.length);
     setMyReports(
-      allItems
-        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-        .slice(0, 6)
+      allItems.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
     );
     setMatchCount(data.matchCount);
     const typedClaims = data.claims;
@@ -270,16 +270,52 @@ export function DashboardPage() {
 
             <div className="grid gap-6 lg:grid-cols-2">
               <div className="recovr-card p-6">
-                <h2 className="font-display text-lg font-bold text-slate-900">
-                  Your Recent Reports
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display text-lg font-bold text-slate-900">
+                    Your Reports ({myReports.length})
+                  </h2>
+                  {myReports.length > 6 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllReports((v) => !v)}
+                      className="text-xs font-semibold text-[#5B35D5] hover:underline"
+                    >
+                      {showAllReports ? 'Show recent 6' : `View all ${myReports.length}`}
+                    </button>
+                  )}
+                </div>
+                {myReports.length > 0 && (
+                  <div className="mt-3">
+                    <label htmlFor="dashboard-report-search" className="sr-only">
+                      Filter your reports
+                    </label>
+                    <input
+                      id="dashboard-report-search"
+                      type="search"
+                      value={reportsSearch}
+                      onChange={(e) => setReportsSearch(e.target.value)}
+                      placeholder="Filter your reports by title or location..."
+                      className="w-full rounded-xl border border-[#DDD2FA] bg-white px-3 py-1.5 text-xs text-slate-900"
+                    />
+                  </div>
+                )}
                 {myReports.length === 0 ? (
                   <p className="mt-3 text-sm text-slate-600">
                     No {isDemo ? 'DEMO DATA' : 'live'} reports submitted yet.
                   </p>
                 ) : (
-                  <ul className="mt-3 space-y-2.5 text-xs">
-                    {myReports.map((item) => (
+                  <ul className="mt-3 max-h-80 space-y-2.5 overflow-y-auto text-xs">
+                    {myReports
+                      .filter((item) => {
+                        const q = reportsSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          item.title.toLowerCase().includes(q) ||
+                          item.location.toLowerCase().includes(q)
+                        );
+                      })
+                      .slice(0, showAllReports || reportsSearch.trim() ? undefined : 6)
+                      .map((item) => (
                       <li
                         key={item.id}
                         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#ECE6FB] bg-[#F8F5FF]/40 px-3.5 py-2.5"

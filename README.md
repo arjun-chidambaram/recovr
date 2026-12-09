@@ -21,8 +21,8 @@ Campus lost-and-found processes fail for two opposite reasons: generic bulletin 
 flowchart LR
   U[Student Report + Photo] --> O[Orchestrator Edge Function]
   O --> V[1. Vision Detective<br/>Gemini gemini-4-hydrogen + SHA-256 Cache]
-  V --> M[2. Matching Detective<br/>Deterministic 100-pt Scoring]
-  M -->|Score >= 50| R[3. Recovery Coordinator<br/>Match Notifications & Agent Logs]
+  V --> M[2. Matching Detective<br/>Hybrid pgvector + Structured Scoring + Clarifier]
+  M -->|Score >= 50, Same Case Trace| R[3. Recovery Coordinator<br/>Match Notifications & Unified Case Trace]
   R --> C[Student Starts Claim]
   C --> OV[4. Ownership Verification Detective<br/>Clue Categories Only + Server Token Overlap]
   OV -->|3/3 Approved| H[RPC Contact Reveal + Recovery Handoff]
@@ -32,11 +32,11 @@ flowchart LR
 
 | Agent / Module | Path | Input -> Output Contract | Responsibility | Failure Handling |
 | --- | --- | --- | --- | --- |
-| **1. Vision Detective** | `supabase/functions/_shared/agents/visionDetective.ts` | `VisionDetectiveInput` -> `VisionDetectiveOutput` | Validates MIME/magic bytes & <=5 MB size, computes SHA-256 cache lookup, calls `gemini-4-hydrogen` (`v1beta/interactions`) extracting category, colour, secondary colour, shape, material, brand, and features, and flags `<0.60` confidence | Bounded retries with exponential backoff + jitter on HTTP 429/5xx, automatic failover to `gemini-3.5-flash-lite` & `gemini-4-argon`, 45s per-request timeouts (`AbortController`), API-key scrubbing, logs diagnostics cleanly |
-| **2. Matching Detective** | `supabase/functions/_shared/agents/matchingDetective.ts` | `(sourceType, MatchableItem, counterparts[])` -> `MatchCandidateResult[]` | Deterministic 6-factor scoring (sum = 100), filters `<50`, separates `is_demo` & same-user items | When Vision is pending (`ai_analysis: null`), degrades cleanly to metadata/category/location/time without fabricating AI fields |
-| **3. Ownership Verification Detective** | `supabase/functions/_shared/agents/verificationDetective.ts` | `(questions[], expectedClues[], submittedAnswers[], previousAttemptCount)` -> `AnswerCheckResult` | Generates 3 questions from clue categories/hints only; checks normalized `>=80%` token overlap server-side | Enforces 3-attempt cap; 2/3 escalates to admin; `0-1/3` rejects for retry |
-| **4. Recovery Coordinator** | `supabase/functions/_shared/agents/recoveryCoordinator.ts` | `(CoordinatorDbClient, status/claim event)` -> persisted rows | Inserts `notifications`, `audit_logs`, and `agent_logs`; coordinates handoff transitions (`successfully_returned`) | Server role & claim-participant authorization checked via `claimHandlers.ts` before execution |
-| **Orchestrator & Claim Handlers** | `supabase/functions/_shared/orchestrator.ts`, `supabase/functions/_shared/claimHandlers.ts` | Edge Function pipelines (`process-report`, `manage-claim`) | Correlates all four agents with a `trace_id`, passes real outputs between agents, filters counterparts in PostgreSQL, updates state atomically | Allows reports to save cleanly as **AI Analysis Pending** (`aiPending: true`) during Gemini outages with in-place & Dashboard retry |
+| **1. Vision Detective** | `supabase/functions/_shared/agents/visionDetective.ts` | `VisionDetectiveInput` -> `VisionDetectiveOutput` | Validates MIME/magic bytes & <=5 MB size, computes SHA-256 cache lookup, calls `gemini-4-hydrogen` (`v1beta/interactions`) for structured visual JSON and `gemini-embedding-2` (`v1beta/models/gemini-embedding-2:embedContent`, 768-d Matryoshka L2-normalized) for visual embeddings, and flags `<0.60` confidence | Bounded retries with exponential backoff + jitter on HTTP 429/5xx, per-model failure circuit breaker (`MODEL_CIRCUITS`), automatic failover to `gemini-3.5-flash-lite` & `gemini-4-argon`, 20s per-request timeouts, API-key scrubbing |
+| **2. Matching Detective** | `supabase/functions/_shared/agents/matchingDetective.ts` | `(sourceType, MatchableItem, counterparts[])` -> `MatchCandidateResult[]` | Hybrid deterministic scoring (sum = 100, blending `gemini-embedding-2` cosine similarity + structured traits), `buildMatchClarification()` for borderline `45–68` / conflicting traits, filters `<50`, enforces campus & `is_demo` isolation | When embeddings or Vision are unavailable (`ai_analysis: null`), falls back transparently to structured/metadata scoring without fabricating AI fields |
+| **3. Ownership Verification Detective** | `supabase/functions/_shared/agents/verificationDetective.ts` | `(questions[], expectedClues[], submittedAnswers[], previousAttemptCount)` -> `AnswerCheckResult` | Generates 3 questions from clue categories/hints only (optional AI phrasing via `phraseVerificationQuestionsWithAI` that never receives `clue.answer`); checks normalized `>=80%` token overlap server-side | Enforces 3-attempt cap; 2/3 escalates to admin; `0-1/3` rejects for retry |
+| **4. Recovery Coordinator** | `supabase/functions/_shared/agents/recoveryCoordinator.ts` | `(CoordinatorDbClient, status/claim event)` -> persisted rows | Inserts `notifications`, `audit_logs`, and `agent_logs` tagged with `case_trace_id`; coordinates handoff transitions (`successfully_returned`) | Server role & claim-participant authorization checked via `claimHandlers.ts` before execution |
+| **Orchestrator & Claim Handlers** | `supabase/functions/_shared/orchestrator.ts`, `supabase/functions/_shared/claimHandlers.ts` | Edge Function pipelines (`process-report`, `manage-claim`) | Propagates a unified `case_trace_id` end-to-end (Report -> Vision -> Matching -> Clarifier -> Claim -> Verification -> Recovery), retrieves scalable counterpart candidates via `find_candidate_counterparts` (`pgvector` + `pg_trgm`) | Allows reports to save cleanly as **AI Analysis Pending** (`aiPending: true`) during Gemini outages with in-place & Dashboard retry |
 
 ---
 
@@ -44,7 +44,7 @@ flowchart LR
 
 - **Frontend**: React 18, TypeScript, Vite 7, Tailwind CSS 3.4, `lucide-react`, `react-router-dom` (with `React.lazy()` route code-splitting and centralized query helpers in `src/lib/queries.ts` powering server-side paginated **Explore** search/filtering).
 - **Backend & Persistence**: Supabase (`Auth` PKCE + `/auth/callback` verification & password reset, `PostgreSQL`, private `Storage`, `Deno` Edge Functions with origin-restricted CORS).
-- **Google Services**: Gemini API (`gemini-4-hydrogen` primary with `gemini-3.5-flash-lite` and `gemini-4-argon` verified fallbacks via `https://generativelanguage.googleapis.com/v1beta/interactions` with `thinking_level: 'low'` and structured JSON Schema output).
+- **Google Services**: Gemini API (`gemini-4-hydrogen` primary with `gemini-3.5-flash-lite` and `gemini-4-argon` fallbacks via `v1beta/interactions`, plus `gemini-embedding-2` 768-d image embeddings via `embedContent`).
 - **Hosting**: Vercel (`recovr-iota.vercel.app`) with SPA rewrites and client-side build environment injection (`VITE_*` only).
 - **Quality & Verification**: TypeScript (`tsc --noEmit`), ESLint 9, Vitest 3 (unit + live Supabase RLS/column-security integration tests), Playwright + `@axe-core/playwright` (WCAG 2.2 AA).
 
@@ -65,13 +65,18 @@ Versioned additive migrations live in `supabase/migrations/`:
 6. `0006_rls_initplan_and_indexes.sql`:
    - Wraps `auth.uid()` calls in `(select auth.uid())` across all 19 RLS policies (`ALTER POLICY`) to eliminate per-row re-evaluation overhead.
    - Adds explicit client deny policy (`image_analysis_cache_no_client_access`) on `image_analysis_cache` and covering indexes on foreign keys (`notifications(related_claim_id)`, `notifications(related_match_id)`, `recovery_records(coordinator_id)`).
+7. `0007_pgvector_trgm_campus_and_trace.sql`:
+   - Enables `extensions.vector` (`0.8.2`) and `extensions.pg_trgm` (`1.6`).
+   - Adds `campus_id`, `image_embedding extensions.vector(768)` (protected against owner mutation by `protect_item_system_columns()`), and `embedding_model` on `lost_items`, `found_items`, and `image_analysis_cache`, plus HNSW cosine indexes and GIN trigram indexes.
+   - Adds `case_trace_id`, `campus_id`, and `clarification jsonb` on `matches` and `case_trace_id` on `claims` and `agent_logs`.
+   - Defines `public.find_candidate_counterparts(...)` (`SECURITY DEFINER`, revoked from `public`/`anon`/`authenticated`, executable only by `service_role`) for scalable campus-scoped hybrid candidate retrieval.
 
 ---
 
 ## 5. Genuine Gemini Intelligence & Explainable Matching
 
 - **Vision Analysis**: Client compresses photos (`<=1600px`, `<500 KB`, JPEG/PNG/WebP), Edge Function re-validates magic bytes and size after downloading from private Storage (with brief backoff for upload propagation), checks `image_analysis_cache` by SHA-256, enforces a 10 live calls/user/hour server-side limit, and sanitizes user text inside `<untrusted_item_context>` to prevent prompt injection.
-- **No Fabricated Image Similarity Claim**: Matching scores compare structured JSON visual attributes extracted by Gemini (`category`, `colour`, `shape`, `brand`, `distinguishing_features`), not raw pixel or vector image embeddings.
+- **Multimodal Image Embeddings & Hybrid Matching**: When images are processed by Vision Detective (`process-report`), `gemini-embedding-2` produces a 768-d L2-normalized embedding stored in PostgreSQL (`pgvector` `0.8.2` HNSW index) alongside structured JSON traits (`category`, `colour`, `secondary_colour`, `shape`, `material`, `brand`, `distinguishing_features`). When both items have embeddings, the 25-pt visual score transparently blends structured traits (`13`) with `gemini-embedding-2` cosine similarity (`12`, zeroed below `0.55` cosine) and exposes the exact cosine component (`breakdown.visual_embedding`). Matching scores remain deterministic explanation scores and never claim mathematical proof of ownership.
 - **100-Point Deterministic Rubric**:
   - Category: `20`
   - Visual attributes (`colour`, `shape`, `brand`): `25`
@@ -107,7 +112,7 @@ Provide these in `.env.local` for local dev/testing (never commit `.env.local` o
    ```sh
    supabase secrets set GEMINI_API_KEY=your-gemini-api-key
    ```
-4. **Apply SQL migrations**: Run `supabase/migrations/0001` through `0006` in order.
+4. **Apply SQL migrations**: Run `supabase/migrations/0001` through `0007` in order.
 5. **Configure Supabase Authentication (Dashboard)**:
    - Under **Authentication → URL Configuration**: set **Site URL** to `https://recovr-iota.vercel.app` and add `https://recovr-iota.vercel.app/**` + `http://localhost:5173/**` to **Redirect URLs** so email verification (`/auth/callback`) and password recovery links route cleanly.
    - Under **Authentication → Emails / SMTP**: configure a custom SMTP provider (built-in `noreply@mail.app.supabase.io` is rate-limited to ~2 emails/hr).
@@ -148,7 +153,7 @@ Provide these in `.env.local` for local dev/testing (never commit `.env.local` o
 ## 10. Known Limitations
 
 - Edge Functions restrict CORS (`supabase/functions/_shared/cors.ts`) to `https://recovr-iota.vercel.app`, Recovr Vercel preview origins, and local development origins (`http://localhost:*` / `http://127.0.0.1:*`) rather than wildcard `*`.
-- Visual matching compares Gemini-extracted structured attributes (`category`, `colour`, `secondary_colour`, `shape`, `material`, `brand`, `distinguishing_features`) rather than raw visual vector embeddings.
-- Sustained Gemini rate limits (HTTP 429) or provider outages (503) fall back across verified Gemini models and save reports with `AI Analysis Pending` and in-place/Dashboard retry instead of blocking submission.
+- `get-signed-urls` enforces strict owner/claim-participant/admin access checks on photos of `returned`/`closed` items while issuing 15-minute signed URLs only for verified database storage paths.
+- Sustained Gemini rate limits (HTTP 429) or provider outages (503) fall back across verified Gemini models, open per-model failure circuit breakers (`MODEL_CIRCUITS`), and save reports with `AI Analysis Pending` and in-place/Dashboard retry instead of blocking submission.
 - Supabase's built-in emailer (`noreply@mail.app.supabase.io`) is free-tier rate-limited (~2/hr); production self-serve email verification requires configuring Custom SMTP and production Redirect URLs in the Supabase Dashboard.
 - Claim, verification, and recovery notifications are currently in-app only (`notifications` PostgreSQL table with read/unread state); external email or push notifications require configuring an external delivery provider.

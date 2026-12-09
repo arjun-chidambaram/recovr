@@ -14,6 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { fetchUnreadNotificationCount } from '../lib/queries';
+import { isSupabaseConfigured } from '../lib/supabase';
 
 export function BrandLogo() {
   return (
@@ -48,10 +50,29 @@ export function TopNav() {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   useEffect(() => {
     setMobileOpen(false);
   }, [location.pathname]);
+
+  useEffect(() => {
+    let active = true;
+    if (!user || !isSupabaseConfigured) {
+      setUnreadCount(0);
+      return;
+    }
+    fetchUnreadNotificationCount(user.id)
+      .then((count) => {
+        if (active) setUnreadCount(count);
+      })
+      .catch(() => {
+        if (active) setUnreadCount(0);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user, location.pathname]);
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -89,6 +110,14 @@ export function TopNav() {
           <NavLink to="/dashboard" className={mobileOpen ? mobileNavLinkClass : navLinkClass}>
             <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
             <span>Dashboard</span>
+            {unreadCount > 0 && (
+              <span
+                aria-label={`${unreadCount} unread notifications`}
+                className="ml-0.5 rounded-full bg-[#6D4AE0] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
+              >
+                {unreadCount > 9 ? '9+' : unreadCount}
+              </span>
+            )}
           </NavLink>
           <NavLink to="/matches" className={mobileOpen ? mobileNavLinkClass : navLinkClass}>
             <Bell className="h-4 w-4" aria-hidden="true" />

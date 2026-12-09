@@ -375,5 +375,202 @@ test.describe('Email Verification & Gemini 503 Resilience Flows', () => {
     await page.getByRole('button', { name: /Next/i }).click();
 
     await expect(page.getByRole('heading', { name: /Step 2: Campus location/i })).toBeFocused();
+    await page.locator('#item-campus').selectOption('engineering-quad');
+    await page.getByRole('button', { name: 'Engineering Atrium' }).click();
+    await expect(page.locator('#item-location')).toHaveValue('Engineering Atrium');
+  });
+
+  test('Matches filter bar and MatchDetail side-by-side AI traits, clarification, and trace timeline render cleanly', async ({
+    page,
+  }) => {
+    const fakeJwtHeader = Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url');
+    const fakeJwtPayload = Buffer.from(
+      JSON.stringify({
+        sub: '00000000-0000-0000-0000-000000000111',
+        email: 'studenta@campus.edu',
+        role: 'authenticated',
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      })
+    ).toString('base64url');
+    const fakeJwt = `${fakeJwtHeader}.${fakeJwtPayload}.mock-sig`;
+
+    const sampleMatch = {
+      id: 'match-ui-1',
+      lost_item_id: 'lost-ui-1',
+      found_item_id: 'found-ui-1',
+      campus_id: 'engineering-quad',
+      case_trace_id: 'trace-1234-5678-90ab',
+      clarification: {
+        trigger: 'borderline_score',
+        summary: 'Match score is borderline (64/100); confirm secondary strap details.',
+        suggestedCheck: 'Check whether the zipper pull matches.',
+        confirmingSignals: ['Category: backpacks'],
+        conflictingSignals: ['Colour difference'],
+        generatedBy: 'matching_detective',
+      },
+      score: 64,
+      confidence_label: 'medium',
+      status: 'pending',
+      is_demo: false,
+      created_at: new Date().toISOString(),
+      breakdown: {
+        category: { score: 20, maxScore: 20, reason: 'Exact category: bags' },
+        visual_attributes: { score: 8, maxScore: 13, reason: 'Similar nylon shape' },
+        visual_embedding: {
+          score: 10,
+          maxScore: 12,
+          reason: 'gemini-embedding-2 cosine 0.87',
+          similarity: 0.87,
+          model: 'gemini-embedding-2',
+        },
+        description: { score: 9, maxScore: 20, reason: 'Overlapping backpack keywords' },
+        location: { score: 11, maxScore: 15, reason: 'Engineering Quad' },
+        time: { score: 6, maxScore: 10, reason: 'Reported within 48h' },
+        distinguishing_features: { score: 0, maxScore: 10, reason: 'Review zip pull' },
+        matching_characteristics: ['Category: bags', 'Visual cosine: 87%'],
+        differences: ['Minor colour shading variation'],
+      },
+      lost_item: {
+        id: 'lost-ui-1',
+        user_id: '00000000-0000-0000-0000-000000000111',
+        campus_id: 'engineering-quad',
+        title: 'Dark Navy Backpack',
+        description: 'Lost near Engineering Atrium',
+        category: 'bags',
+        location: 'Engineering Atrium',
+        lost_at: new Date().toISOString(),
+        image_path: null,
+        ai_analysis: {
+          category: 'bags',
+          colour: 'navy',
+          shape: 'daypack',
+          material: 'nylon',
+          brand: 'Patagonia',
+          distinguishing_features: ['padded sleeve'],
+          confidence: 0.91,
+          needs_clearer_photo: false,
+        },
+        ai_confidence: 0.91,
+        status: 'matched',
+        is_demo: false,
+        created_at: new Date().toISOString(),
+      },
+      found_item: {
+        id: 'found-ui-1',
+        user_id: '00000000-0000-0000-0000-000000000222',
+        campus_id: 'engineering-quad',
+        title: 'Blue Campus Daypack',
+        description: 'Found by CS Hub lockers',
+        category: 'bags',
+        location: 'CS Innovation Hub',
+        found_at: new Date().toISOString(),
+        image_path: null,
+        ai_analysis: {
+          category: 'bags',
+          colour: 'dark blue',
+          shape: 'daypack',
+          material: 'nylon',
+          brand: 'Patagonia',
+          distinguishing_features: ['black buckle'],
+          confidence: 0.88,
+          needs_clearer_photo: false,
+        },
+        ai_confidence: 0.88,
+        status: 'matched',
+        is_demo: false,
+        created_at: new Date().toISOString(),
+      },
+    };
+
+    await page.addInitScript((token: string) => {
+      const storageKey = Object.keys(localStorage).find((k) => k.endsWith('-auth-token')) || 'sb-qbntzfyiceyzuxjseowx-auth-token';
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          access_token: token,
+          refresh_token: 'mock-refresh',
+          expires_in: 3600,
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+          token_type: 'bearer',
+          user: {
+            id: '00000000-0000-0000-0000-000000000111',
+            email: 'studenta@campus.edu',
+            user_metadata: { full_name: 'Student A' },
+          },
+        })
+      );
+    }, fakeJwt);
+
+    await page.route('**/auth/v1/user**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: '00000000-0000-0000-0000-000000000111',
+          email: 'studenta@campus.edu',
+          user_metadata: { full_name: 'Student A' },
+        }),
+      });
+    });
+
+    await page.route('**/rest/v1/**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('/rest/v1/profiles')) {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ full_name: 'Student A' }) });
+        return;
+      }
+      if (url.includes('/rest/v1/matches') && url.includes('id=eq.match-ui-1')) {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(sampleMatch) });
+        return;
+      }
+      if (url.includes('/rest/v1/matches')) {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([sampleMatch]) });
+        return;
+      }
+      if (url.includes('/rest/v1/agent_logs')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            {
+              id: 'log-1',
+              agent_name: 'vision_detective',
+              action: 'analyze_item_photo',
+              status: 'succeeded',
+              case_trace_id: 'trace-1234-5678-90ab',
+              duration_ms: 420,
+              error_message: null,
+              is_demo: false,
+              created_at: new Date().toISOString(),
+            },
+            {
+              id: 'log-2',
+              agent_name: 'matching_detective',
+              action: 'clarify_borderline_match',
+              status: 'succeeded',
+              case_trace_id: 'trace-1234-5678-90ab',
+              duration_ms: 15,
+              error_message: null,
+              is_demo: false,
+              created_at: new Date().toISOString(),
+            },
+          ]),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+    });
+
+    await page.goto('/matches');
+    await expect(page.getByText(/Dark Navy Backpack ↔ Blue Campus Daypack/i)).toBeVisible({ timeout: 15_000 });
+    await page.locator('#match-confidence-filter').selectOption('high');
+    await expect(page.getByText(/No matches match these filters/i)).toBeVisible();
+    await page.locator('#match-confidence-filter').selectOption('medium');
+    await page.getByRole('link', { name: /Inspect Match/i }).click();
+
+    await expect(page.getByText(/Extracted Visual Attributes \(Side-by-Side\)/i)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/Visual Embedding \(gemini-embedding-2, 87% cosine\)/i)).toBeVisible();
+    await expect(page.getByText(/Matching Detective Clarification/i)).toBeVisible();
+    await expect(page.getByText(/Multi-Agent Case Trace Timeline/i)).toBeVisible();
   });
 });

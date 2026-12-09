@@ -73,8 +73,16 @@ describe('Live Supabase Column Security, View Isolation & Edge Auth', () => {
         .eq('id', created!.id);
       expect(demoErr).toBeTruthy();
 
+      // Protected image_embedding & embedding_model mutation must fail
+      const { error: embErr } = await clientA
+        .from('lost_items')
+        .update({ embedding_model: 'tampered-model' })
+        .eq('id', created!.id);
+      expect(embErr).toBeTruthy();
+
       await clientA.from('lost_items').delete().eq('id', created!.id);
-    }
+    },
+    15_000
   );
 
   it.skipIf(!canRunLive)(
@@ -96,14 +104,40 @@ describe('Live Supabase Column Security, View Isolation & Edge Auth', () => {
 
       const { data: pubLost, error: pubLostErr } = await anonClient
         .from('public_lost_items')
-        .select('id, title, is_own')
+        .select('id, title, is_own, campus_id')
         .limit(3);
       expect(pubLostErr).toBeNull();
       expect(Array.isArray(pubLost)).toBe(true);
       if (pubLost && pubLost.length > 0) {
         expect(pubLost[0].is_own).toBe(false);
         expect((pubLost[0] as Record<string, unknown>).user_id).toBeUndefined();
+        expect((pubLost[0] as Record<string, unknown>).image_embedding).toBeUndefined();
       }
+    }
+  );
+
+  it.skipIf(!canRunLive)(
+    'blocks anon and authenticated students from directly executing find_candidate_counterparts RPC',
+    async () => {
+      const anonClient = makeStatelessClient();
+      const { error: anonRpcErr } = await anonClient.rpc('find_candidate_counterparts', {
+        p_report_type: 'lost',
+        p_is_demo: true,
+        p_exclude_user_id: '00000000-0000-0000-0000-000000000000',
+      });
+      expect(anonRpcErr).toBeTruthy();
+
+      const clientB = makeStatelessClient();
+      await clientB.auth.signInWithPassword({
+        email: studentBEmail!,
+        password: studentBPassword!,
+      });
+      const { error: authRpcErr } = await clientB.rpc('find_candidate_counterparts', {
+        p_report_type: 'lost',
+        p_is_demo: true,
+        p_exclude_user_id: '00000000-0000-0000-0000-000000000000',
+      });
+      expect(authRpcErr).toBeTruthy();
     }
   );
 

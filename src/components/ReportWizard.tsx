@@ -17,7 +17,13 @@ import { useAuth } from '../context/AuthContext';
 import { processReport, type ProcessReportResponse } from '../lib/api';
 import { prepareUploadImage, type PreparedImage } from '../lib/imageUtils';
 import { supabase } from '../lib/supabase';
-import { CLUE_CATEGORIES, ITEM_CATEGORIES, type ClueCategory } from '../types/database';
+import {
+  CAMPUSES,
+  CAMPUS_BUILDINGS,
+  CLUE_CATEGORIES,
+  ITEM_CATEGORIES,
+  type ClueCategory,
+} from '../types/database';
 
 interface ClueDraft {
   category: ClueCategory;
@@ -53,6 +59,7 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
   const [imageError, setImageError] = useState<string | null>(null);
 
   // Step 2
+  const [campusId, setCampusId] = useState('main-campus');
   const [location, setLocation] = useState('');
   const [eventAt, setEventAt] = useState(() => {
     const d = new Date();
@@ -185,6 +192,7 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
           .from(table)
           .insert({
             user_id: user.id,
+            campus_id: campusId,
             title: title.trim(),
             description: description.trim(),
             category,
@@ -660,9 +668,28 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
             >
               Step 2: Campus location &amp; time
             </h2>
+
+            <div>
+              <label htmlFor="item-campus" className="block text-sm font-semibold text-slate-800">
+                Campus Zone
+              </label>
+              <select
+                id="item-campus"
+                value={campusId}
+                onChange={(e) => setCampusId(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-[#DDD2FA] bg-white px-3.5 py-2.5 text-sm text-slate-900"
+              >
+                {CAMPUSES.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div>
               <label htmlFor="item-location" className="block text-sm font-semibold text-slate-800">
-                Campus Location
+                Campus Location (Building or Spot)
               </label>
               <div className="relative mt-1.5">
                 <MapPin
@@ -678,6 +705,18 @@ export function ReportWizard({ reportType }: { reportType: 'lost' | 'found' }) {
                   placeholder="e.g. Science Library 2nd Floor, Study Pod 4"
                   className="w-full rounded-xl border border-[#DDD2FA] bg-white py-2.5 pl-10 pr-3.5 text-sm text-slate-900"
                 />
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Quick campus building presets">
+                {(CAMPUS_BUILDINGS[campusId] ?? []).map((bldg) => (
+                  <button
+                    key={bldg}
+                    type="button"
+                    onClick={() => setLocation(bldg)}
+                    className="rounded-full border border-[#DDD2FA] bg-[#F8F5FF] px-2.5 py-1 text-xs font-medium text-[#4C1D95] hover:bg-[#EDE7FF]"
+                  >
+                    {bldg}
+                  </button>
+                ))}
               </div>
             </div>
 

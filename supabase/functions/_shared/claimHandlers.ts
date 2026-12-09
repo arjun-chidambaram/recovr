@@ -26,6 +26,7 @@ export interface ClaimRow {
   found_item_id: string;
   claimant_id: string;
   finder_id: string;
+  case_trace_id?: string | null;
   questions: VerificationQuestion[];
   attempt_count: number;
   last_score?: number | null;
@@ -38,6 +39,7 @@ export interface MatchRow {
   id: string;
   lost_item_id: string;
   found_item_id: string;
+  case_trace_id?: string | null;
   is_demo: boolean;
 }
 
@@ -61,6 +63,7 @@ export interface ClaimRepository {
     found_item_id: string;
     claimant_id: string;
     finder_id: string;
+    case_trace_id?: string | null;
     questions: VerificationQuestion[];
     status: string;
     is_demo: boolean;
@@ -152,7 +155,11 @@ export async function startClaimAction(
   repo: ClaimRepository,
   db: CoordinatorDbClient,
   user: ClaimActor,
-  matchId?: string
+  matchId?: string,
+  phraseQuestions?: (
+    clues: Pick<PrivateClue, 'category' | 'prompt_hint'>[],
+    itemCategory?: string
+  ) => Promise<VerificationQuestion[]>
 ): Promise<ClaimActionResult> {
   if (!matchId) {
     return { status: 400, body: { error: 'matchId is required.' } };
@@ -185,18 +192,20 @@ export async function startClaimAction(
   }
 
   const clues = (await repo.getPrivateCluesForFoundItem(foundRow.id)) ?? [];
-  const questions = generateVerificationQuestions(
-    clues.map((c) => ({ category: c.category, prompt_hint: c.prompt_hint })),
-    foundRow.category
-  );
+  const safeClueInput = clues.map((c) => ({ category: c.category, prompt_hint: c.prompt_hint }));
+  const questions = phraseQuestions
+    ? await phraseQuestions(safeClueInput, foundRow.category)
+    : generateVerificationQuestions(safeClueInput, foundRow.category);
 
   const isDemo = Boolean(matchRow.is_demo);
+  const caseTraceId = matchRow.case_trace_id ?? null;
   const { claim, error: claimErr } = await repo.createClaim({
     match_id: matchRow.id,
     lost_item_id: lostRow.id,
     found_item_id: foundRow.id,
     claimant_id: lostRow.user_id,
     finder_id: foundRow.user_id,
+    case_trace_id: caseTraceId,
     questions,
     status: 'pending_verification',
     is_demo: isDemo,
@@ -240,10 +249,15 @@ export async function startClaimAction(
     agent_name: 'verification_detective',
     action: 'generate_questions',
     status: 'succeeded',
+    case_trace_id: caseTraceId,
     user_id: user.id,
     related_entity_type: 'claim',
     related_entity_id: claim.id,
-    metadata: { question_count: questions.length },
+    metadata: {
+      question_count: questions.length,
+      trace_id: caseTraceId,
+      ai_phrased: Boolean(phraseQuestions),
+    },
     is_demo: isDemo,
   });
 
@@ -345,10 +359,12 @@ export async function submitVerificationAction(
     agent_name: 'verification_detective',
     action: 'check_answers',
     status: 'succeeded',
+    case_trace_id: claim.case_trace_id ?? null,
     user_id: user.id,
     related_entity_type: 'claim',
     related_entity_id: claim.id,
     metadata: {
+      trace_id: claim.case_trace_id ?? null,
       attempt_number: result.attemptNumber,
       correct_count: result.correctCount,
       outcome: result.outcome,
@@ -416,6 +432,18 @@ export async function adminReviewAction(
     target_type: 'claim',
     target_id: claim.id,
     details: { note: note ?? null },
+    is_demo: isDemo,
+  });
+
+  await db.insertAgentLog({
+    agent_name: 'recovery_coordinator',
+    action: `admin_review_${decision}`,
+    status: 'succeeded',
+    case_trace_id: claim.case_trace_id ?? null,
+    user_id: user.id,
+    related_entity_type: 'claim',
+    related_entity_id: claim.id,
+    metadata: { decision, trace_id: claim.case_trace_id ?? null },
     is_demo: isDemo,
   });
 
@@ -498,10 +526,15 @@ export async function updateRecoveryAction(
     agent_name: 'recovery_coordinator',
     action: 'update_recovery_status',
     status: 'succeeded',
+    case_trace_id: claim.case_trace_id ?? null,
     user_id: user.id,
     related_entity_type: 'claim',
     related_entity_id: claim.id,
-    metadata: { new_status: status, handoff_location: handoffLocation ?? null },
+    metadata: {
+      trace_id: claim.case_trace_id ?? null,
+      new_status: status,
+      handoff_location: handoffLocation ?? null,
+    },
     is_demo: Boolean(claim.is_demo),
   });
 
